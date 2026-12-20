@@ -38,6 +38,13 @@ Stages: `brief` → `research` → `outline` → `draft` → `review` → `revis
 
 The user can jump straight to review or WeChat without completing earlier stages. Work from what is present.
 
+## Archive and delete
+
+- Archiving is separate from the `done` stage: `done` means the writing finished, while an archived project is hidden from the active list and read-only until restored.
+- A project-scoped `state` includes `archivedAt` when archived. Only when the user explicitly asks, call `writing_workbench` with `action: "archive-project"` or `"unarchive-project"` and the `projectId`.
+- Never edit files in an archived project or call `set-stage`, `propose-rule` or `prepare-wechat` on it. Ask the user to restore it first; those calls fail with `project-archived`.
+- Deletion is not available through `writing_workbench`. If the user wants to delete a project, tell them to archive it first and use Delete on its workbench project page. The folder moves to `<root>/.trash/`; project-only rules and pending candidates are removed with a snapshot record, while shared rules and history stay.
+
 ## Editing contract
 
 - Read the current file immediately before every edit. The user may have changed it manually. If the content differs from your previous read, say so and continue from the latest file.

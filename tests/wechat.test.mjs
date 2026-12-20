@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises'
+import { mkdtemp, rm, mkdir, writeFile, readFile, access } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { WorkbenchStore } from '../lib/store.js'
@@ -97,5 +97,22 @@ test('prepareWechatPack fails when article.md is missing', async (t) => {
   await assert.rejects(
     () => prepareWechatPack(store, {}),
     (error) => error.code === 'invalid-input',
+  )
+})
+
+test('prepareWechatPack rejects archived and deleted projects before writing files', async (t) => {
+  const { store, project } = await fixture(t)
+  const projectDir = store.projectDir(project.id)
+  await writeFile(path.join(projectDir, 'article.md'), '# Article\n', 'utf8')
+  await store.archiveProject({ projectId: project.id })
+  await assert.rejects(
+    () => prepareWechatPack(store, { projectId: project.id }),
+    (error) => error.code === 'project-archived',
+  )
+  await assert.rejects(() => access(path.join(projectDir, 'publish')), (error) => error.code === 'ENOENT')
+  await store.deleteProject({ projectId: project.id })
+  await assert.rejects(
+    () => prepareWechatPack(store, { projectId: project.id }),
+    (error) => error.code === 'project-not-found',
   )
 })

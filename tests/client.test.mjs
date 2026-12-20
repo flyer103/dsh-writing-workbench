@@ -134,6 +134,18 @@ test('prompt templates always name the skill and project', () => {
   assert.equal(exportsObject.__internals.formatDate('not a date'), '')
 })
 
+test('partitionProjects separates archived projects from active ones', () => {
+  const exportsObject = loadBundle()
+  const partitionProjects = exportsObject.__internals.partitionProjects
+  const groups = partitionProjects([
+    { id: 'active', archivedAt: undefined },
+    { id: 'archived', archivedAt: '2026-12-20T00:00:00.000Z' },
+  ])
+  assert.deepEqual(groups.active.map((project) => project.id), ['active'])
+  assert.deepEqual(groups.archived.map((project) => project.id), ['archived'])
+  assert.deepEqual(partitionProjects(undefined), { active: [], archived: [] })
+})
+
 test('JSON response helper rejects malformed or unsuccessful responses', async () => {
   const exportsObject = loadBundle()
   const readJsonResponse = exportsObject.__internals.readJsonResponse

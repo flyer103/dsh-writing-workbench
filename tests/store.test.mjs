@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile, mkdir, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {
@@ -287,6 +287,131 @@ test('a project-scoped overview keeps other projects out of the writing context'
   await assert.rejects(() => store.overview('missing'), (error) => error.code === 'project-not-found')
   await assert.rejects(() => store.overview('../escape'), (error) => error.code === 'invalid-project-id')
   await assert.rejects(() => store.overview(42), (error) => error.code === 'invalid-project-id')
+})
+
+test('archive and unarchive are reversible, keep files and block project writes', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'Archive me' })
+  const dir = store.projectDir(project.id)
+  await writeFile(path.join(dir, 'BRIEF.md'), '# brief\n', 'utf8')
+  const proposed = await store.proposeCandidate({
+    projectId: project.id,
+    text: '项目候选',
+    scope: 'project',
+    rationale: 'r',
+    evidence: 'e',
+  })
+
+  const archived = await store.archiveProject({ projectId: project.id })
+  assert.equal(typeof archived.project.archivedAt, 'string')
+  assert.equal(archived.state.history.at(-1).kind, 'project-archived')
+  assert.equal(await readFile(path.join(dir, 'BRIEF.md'), 'utf8'), '# brief\n')
+  const historyAfterArchive = archived.state.history.length
+  const again = await store.archiveProject({ projectId: project.id })
+  assert.equal(again.project.archivedAt, archived.project.archivedAt)
+  assert.equal(again.state.history.length, historyAfterArchive)
+
+  const full = await store.overview()
+  assert.equal(full.projects[0].archivedAt, archived.project.archivedAt)
+  const scoped = await store.overview(project.id)
+  assert.equal(scoped.projects[0].archivedAt, archived.project.archivedAt)
+  assert.equal(scoped.candidates.length, 1)
+
+  await assert.rejects(() => store.setProjectStage({ projectId: project.id, stage: 'draft' }), (error) => error.code === 'project-archived')
+  await assert.rejects(() => store.proposeCandidate({ projectId: project.id, text: '项目候选二', scope: 'project' }), (error) => error.code === 'project-archived')
+  await assert.rejects(() => store.proposeCandidate({ projectId: project.id, text: '共享候选二', scope: 'workbench' }), (error) => error.code === 'project-archived')
+
+  const confirmed = await store.confirmCandidate({ candidateId: proposed.candidate.id })
+  assert.equal(confirmed.rule.scope, 'project')
+  assert.equal(confirmed.rule.projectId, project.id)
+
+  const restored = await store.unarchiveProject({ projectId: project.id })
+  assert.equal('archivedAt' in restored.project, false)
+  assert.equal(restored.state.history.at(-1).kind, 'project-unarchived')
+  const historyAfterRestore = restored.state.history.length
+  const restoredAgain = await store.unarchiveProject({ projectId: project.id })
+  assert.equal(restoredAgain.state.history.length, historyAfterRestore)
+  const moved = await store.setProjectStage({ projectId: project.id, stage: 'draft' })
+  assert.equal(moved.project.stage, 'draft')
+  await assert.rejects(() => store.archiveProject({ projectId: 'missing' }), (error) => error.code === 'project-not-found')
+})
+
+test('delete requires archive, moves the folder to trash and keeps a tombstone', async (t) => {
+  const store = await fixture(t)
+  const harness = (await store.createProject({ title: 'Harness 的上下文压缩', description: '五家 harness 与压缩的代价' })).project
+  const agent = (await store.createProject({ title: '多 Agent 协作的演进' })).project
+  const harnessDir = store.projectDir(harness.id)
+  await mkdir(path.join(harnessDir, 'sources'), { recursive: true })
+  await writeFile(path.join(harnessDir, 'article.md'), '# 保留正文\n', 'utf8')
+  await writeFile(path.join(harnessDir, 'sources', 'note.md'), 'source\n', 'utf8')
+
+  const projectRuleCandidate = await store.proposeCandidate({ projectId: harness.id, text: 'harness 项目规则', scope: 'project', rationale: 'r', evidence: 'e' })
+  await store.confirmCandidate({ candidateId: projectRuleCandidate.candidate.id })
+  await store.proposeCandidate({ projectId: harness.id, text: 'harness 待确认候选', scope: 'project' })
+  const sharedRuleCandidate = await store.proposeCandidate({ projectId: harness.id, text: '共享规则', scope: 'workbench' })
+  await store.confirmCandidate({ candidateId: sharedRuleCandidate.candidate.id })
+  await store.proposeCandidate({ projectId: harness.id, text: '共享候选', scope: 'workbench' })
+  await store.proposeCandidate({ projectId: agent.id, text: 'agent 待确认', scope: 'project' })
+
+  await assert.rejects(() => store.deleteProject({ projectId: harness.id }), (error) => error.code === 'project-not-archived')
+  assert.equal((await stat(path.join(harnessDir, 'article.md'))).isFile(), true)
+
+  await store.archiveProject({ projectId: harness.id })
+  const deleted = await store.deleteProject({ projectId: harness.id })
+  assert.equal(typeof deleted.project.deletedAt, 'string')
+  assert.equal(deleted.trash.moved, true)
+  assert.match(deleted.trash.relative, /^\.trash\/harness-/)
+  assert.equal(deleted.trash.directory.startsWith(path.join(store.root, '.trash') + path.sep), true)
+  await assert.rejects(() => stat(harnessDir), (error) => error.code === 'ENOENT')
+  assert.equal(await readFile(path.join(deleted.trash.directory, 'article.md'), 'utf8'), '# 保留正文\n')
+  assert.equal(await readFile(path.join(deleted.trash.directory, 'sources', 'note.md'), 'utf8'), 'source\n')
+
+  const full = await store.overview()
+  assert.deepEqual(full.projects.map((project) => project.id), [agent.id])
+  assert.equal(full.rules.some((rule) => rule.text === 'harness 项目规则'), false)
+  assert.equal(full.rules.some((rule) => rule.text === '共享规则'), true)
+  assert.equal(full.candidates.some((candidate) => candidate.text === 'harness 待确认候选'), false)
+  assert.equal(full.candidates.some((candidate) => candidate.text === '共享候选'), true)
+  assert.equal(full.candidates.some((candidate) => candidate.text === 'agent 待确认'), true)
+  const event = full.history.find((entry) => entry.kind === 'project-deleted')
+  assert.ok(event)
+  assert.equal(event.projectId, harness.id)
+  assert.equal(event.trash, deleted.trash.relative)
+  assert.deepEqual(event.removedRules.map((rule) => rule.text), ['harness 项目规则'])
+  assert.deepEqual(event.removedCandidates.map((candidate) => candidate.text), ['harness 待确认候选'])
+  assert.equal(full.history.some((entry) => entry.kind === 'project-created' && entry.projectId === harness.id), true)
+
+  await assert.rejects(() => store.overview(harness.id), (error) => error.code === 'project-not-found')
+  await assert.rejects(() => store.archiveProject({ projectId: harness.id }), (error) => error.code === 'project-not-found')
+  await assert.rejects(() => store.setProjectStage({ projectId: harness.id, stage: 'draft' }), (error) => error.code === 'project-not-found')
+  const raw = await store.read()
+  assert.equal(raw.projects.some((project) => project.id === harness.id && typeof project.deletedAt === 'string'), true)
+
+  const duplicateTitle = await store.createProject({ title: 'Harness 的上下文压缩' })
+  assert.equal(duplicateTitle.project.id, 'harness-2')
+})
+
+test('delete tolerates a missing folder and rolls the move back on write failure', async (t) => {
+  const store = await fixture(t)
+  const gone = (await store.createProject({ title: 'Already gone' })).project
+  await rm(store.projectDir(gone.id), { recursive: true, force: true })
+  await store.archiveProject({ projectId: gone.id })
+  const removed = await store.deleteProject({ projectId: gone.id })
+  assert.equal(removed.trash.moved, false)
+  assert.equal(removed.trash.directory, null)
+  assert.equal((await store.overview()).projects.length, 0)
+
+  const retry = (await store.createProject({ title: 'Rollback me' })).project
+  const dir = store.projectDir(retry.id)
+  await writeFile(path.join(dir, 'article.md'), 'keep\n', 'utf8')
+  await store.archiveProject({ projectId: retry.id })
+  const originalWrite = store.write.bind(store)
+  store.write = async function () { throw new Error('disk full') }
+  await assert.rejects(() => store.deleteProject({ projectId: retry.id }), /disk full/)
+  store.write = originalWrite
+  assert.equal(await readFile(path.join(dir, 'article.md'), 'utf8'), 'keep\n')
+  const state = await store.read()
+  assert.equal(state.projects.some((project) => project.id === retry.id && !project.deletedAt && project.archivedAt), true)
 })
 
 test('state writes are atomic enough to survive a malformed state file and reject it loudly', async (t) => {

@@ -138,6 +138,44 @@ test('state with projectId returns only the selected project view', async (t) =>
   await assert.rejects(() => performAction(store, { action: 'state', projectId: '../escape' }), (error) => error.code === 'invalid-project-id')
 })
 
+test('archive is tool-visible, delete is HTTP-only, and archived projects reject writes', async (t) => {
+  const store = await fixture(t)
+  const created = await performAction(store, { action: 'create-project', title: 'Archive study' })
+  const projectId = created.project.id
+  await writeFile(path.join(store.projectDir(projectId), 'article.md'), '# Article\n', 'utf8')
+
+  const tool = buildTool(store)
+  assert.equal(tool.parameters.properties.action.enum.includes('archive-project'), true)
+  assert.equal(tool.parameters.properties.action.enum.includes('unarchive-project'), true)
+  assert.equal(tool.parameters.properties.action.enum.includes('delete-project'), false)
+  await assert.rejects(() => tool.execute({ action: 'delete-project', projectId }), (error) => error.code === 'unknown-action')
+  await assert.rejects(() => performAction(store, { action: 'delete-project', projectId }), (error) => error.code === 'project-not-archived')
+
+  const archived = await tool.execute({ action: 'archive-project', projectId })
+  assert.equal(typeof archived.project.archivedAt, 'string')
+  assert.equal('state' in archived, false)
+  const scoped = await tool.execute({ action: 'state', projectId })
+  assert.equal(typeof scoped.state.projects[0].archivedAt, 'string')
+
+  await assert.rejects(() => tool.execute({ action: 'set-stage', projectId, stage: 'draft' }), (error) => error.code === 'project-archived')
+  await assert.rejects(() => tool.execute({ action: 'prepare-wechat', projectId }), (error) => error.code === 'project-archived')
+  await assert.rejects(() => tool.execute({ action: 'propose-rule', projectId, text: 'x', scope: 'project' }), (error) => error.code === 'project-archived')
+  await assert.rejects(() => performAction(store, { action: 'set-stage', projectId, stage: 'draft' }), (error) => error.code === 'project-archived')
+
+  const restored = await tool.execute({ action: 'unarchive-project', projectId })
+  assert.equal('archivedAt' in restored.project, false)
+  assert.equal('state' in restored, false)
+  await tool.execute({ action: 'archive-project', projectId })
+
+  const deleted = await performAction(store, { action: 'delete-project', projectId })
+  assert.equal(typeof deleted.project.deletedAt, 'string')
+  assert.equal(deleted.state.projects.length, 0)
+  assert.equal(deleted.trash.moved, true)
+  assert.equal(deleted.state.history.at(-1).kind, 'project-deleted')
+  await assert.rejects(() => tool.execute({ action: 'state', projectId }), (error) => error.code === 'project-not-found')
+  await assert.rejects(() => performAction(store, { action: 'unarchive-project', projectId }), (error) => error.code === 'project-not-found')
+})
+
 test('readJson rejects oversized and malformed bodies', async () => {
   const { readJson } = await import('../lib/index.js').then((module) => module.__internals)
   const { Readable } = await import('node:stream')

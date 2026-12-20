@@ -8,6 +8,7 @@ English | [中文](README.zh.md)
 
 - Independent left-sidebar entry: **Writing workbench**.
 - Project list, project creation, and a project page.
+- Archive and restore projects. Archived projects are hidden from the active list by default, are read-only, and keep their files, rules and history. Delete is available only on an archived project's page: the folder moves to `<workbench root>/.trash/`, project-only rules and pending candidates are removed with a history snapshot, and the project id is never reused. The model tool cannot delete projects.
 - The project page shows stage, next action, which deliverables exist, project exceptions and shared rules.
 - Reusable lessons from a review appear as **rule candidates**. They become rules only after you confirm them in the UI. Rules can be revoked; changes stay in the evolution record.
 - The `writing-workbench` skill covers brief, research, outline, draft, review, revision and WeChat handoff.
@@ -68,6 +69,8 @@ Rule scope:
 ## Known boundaries
 
 - The three project-page actions call `uiWorkspace.startSession(undefined, { prompt })` to open a new session. They do not record a session id or permanently bind a DSH session to a project.
+- Archive is a state and UI guard. The plugin's tool refuses project writes on archived projects, but ordinary file tools can still edit files in an archived folder.
+- Delete moves the folder to `.trash/`; there is no UI to empty it. Close any active writing session for the project before deleting, because a session still writing to the old path can recreate an orphan folder.
 - Each action prompt carries the project id, and the skill passes it to `writing_workbench state`. That returns a project-scoped view: the current project, shared workbench rules, shared candidate texts, and this project's own candidates and history. Other projects' descriptions, candidate evidence and history stay out of the session context.
 - Creating a project only creates its folder and state. The writing session produces `BRIEF.md`, `OUTLINE.md`, `article.md` and the rest; a missing file means the stage has not been reached.
 - **Continue writing** has been verified through opening a new session, pre-filling the prompt, and sending it: the `writing-workbench` skill read the workbench state and rules, drafted `BRIEF.md`, and stopped at the confirmation gate. A disposable sample project also verified the review flow: the review wrote a report without changing the article, proposed three candidates, and one candidate was confirmed and revoked through the Evolution and Rules UI. The test project was then removed.
