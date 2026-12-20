@@ -1,0 +1,62 @@
+# AGENTS.md（dsh-writing-workbench）
+
+Project-level instructions for this repository. The global `~/.agents/AGENTS.md` still applies; this file only adds project-specific rules.
+
+## Commands
+
+```bash
+npm run check   # node --check lib/index.js lib/client.js lib/store.js lib/audit.js lib/wechat.js
+npm test        # node --test
+```
+
+There is no build step and no third-party runtime dependency. Do not add a bundler or framework to a change that can be written by hand. Do not import `@deepseek-ai/*` from the runtime bundle: the Host/Client use service faces (`ctx.get(...)`, `ctx.slots`) and the platform seed modules instead.
+
+## Repository shape
+
+| path | role |
+|---|---|
+| `lib/index.js` | Host half: HTTP routes, runtime skill, `writing_workbench` tool; action dispatch shared with routes |
+| `lib/store.js` | File-backed workbench state: project index, rules, candidates, history, atomic writes, path-safe ids |
+| `lib/audit.js` | Deterministic writing audit: reading time, punctuation, duplicate sentences, headings, image checks |
+| `lib/wechat.js` | WeChat handoff scaffold: safe article copy + image path rewrite, meta stub, image manifest, md.doocs.org notes |
+| `lib/skill.md` | Full writing-workbench skill body registered at runtime |
+| `lib/client.js` | Hand-written browser ModuleLoader bundle: sidebar entry + main panel + locale/styles |
+| `tests/store.test.mjs` | store invariants, scope semantics, concurrency, malformed state |
+| `tests/host.test.mjs` | action dispatch, tool shape, route/skill/tool wiring with fake services |
+| `tests/audit.test.mjs` | prose/code split, punctuation counts, reading inputs, missing images |
+| `tests/wechat.test.mjs` | image path rewrite, safe article/meta preservation, missing images, handoff generation |
+| `tests/client.test.mjs` | bundle factory, registrations, prompt/date/HTTP helpers using stub React |
+| `docs/DESIGN.md` | Confirmed v1 interaction and scope |
+| `docs/CONTRACT.md` | State, routes, tool actions, rule semantics and verification boundary |
+| `locale/*.json`, `icon.svg` | Plugin Manager display metadata |
+
+The state file is an index. Article text and research notes stay in ordinary files under the project directory. Do not add article text, candidate prompts or UI copy to `state.json` beyond the documented fields.
+
+## DSH coupling
+
+- Recorded test target: DSH `0.3.0-rc.4` (`engines.dsh: "^0.3.0-rc.4"`). Re-check the installed build's service and slot contracts before raising the range.
+- Host services are optional lookups: `ctx.get('webServer')`, `ctx.get('skills')`, `ctx.get('tools')`. Do not make missing optional services throw at apply. The Host plugin only hard-depends on `webServer` to register its routes.
+- The sidebar/main registration follows the current `sidebar.panellist` + `main` pair. Use `ctx.effect` around `ctx.slots.inject`; `apply` is not a generator.
+- The conversation buttons use client `ctx.get('uiWorkspace').startSession(undefined, { prompt })`. They intentionally stay optional and do not create custom sessions or session events.
+- The state is file-backed; the session log is not a duplicate store. Do not add custom session event types.
+- `ctx.skill.register` and `ctx.tools.register` are owned by the Host plugin's context; they unregister on unload.
+
+## Verification expectations
+
+- `npm test` covers store, Host action wiring and the Client factory with stubs. It is not a browser test.
+- After installing or changing Client code, verify in the running DSH Web GUI (Desktop or `dsh web`): sidebar entry, empty state, new-project form, created project page, Rules and Evolution. Record what was actually observed.
+- The initial installed check observed the sidebar entry, empty page, new-project form, a created project page, Rules and Evolution. **Continue writing** was additionally verified through opening a new session, pre-filling the prompt, sending it, and receiving a skill-led draft `BRIEF.md` that stopped at the confirmation gate. A disposable project verified review → three candidates → confirm via Evolution → revoke via Rules; the article was not changed by the review. The fixture was removed and state restored. A headless Chrome import of the full article into md.doocs.org rendered its headings, tables, code blocks and four images without browser errors; the test used local absolute image URLs. The relative-image upload flow and final WeChat publishing remain unverified. Treat README and CONTRACT verification claims as the source of truth and update them when more is verified.
+- Keep README (en + zh), DESIGN and CONTRACT consistent when a route, action, state field or visible behavior changes. README summarizes; CONTRACT owns semantics.
+- The skill has now driven one real review/candidate/confirmation/revocation loop on a disposable project; keep such smoke tests clearly separated from the user's projects.
+
+## Security and state
+
+- Never accept a project directory from a request; ids are generated by the server and checked against `[a-z0-9][a-z0-9-]{0,63}`.
+- Request bodies are limited to 1 MiB and must be valid JSON. Do not add file-content upload routes.
+- State writes are queue-serialized and atomic via temp file + rename. Do not turn candidate confirmation or revocation into read-modify-write outside `WorkbenchStore.mutate`.
+- Rule candidates never become rules without confirmation. A project-scoped rule is an exception and must never mutate a shared workbench rule.
+- History is append-only and bounded to the latest 500 entries; revocation stores the removed rule.
+
+## Release
+
+Only when the user explicitly asks: update `package.json`, `dsh.plugin.json`, and docs/version references. Do not commit, tag, push or publish without an explicit request.

@@ -1,0 +1,228 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  WorkbenchError,
+  WorkbenchStore,
+  emptyWorkbenchState,
+  resolveRoot,
+} from '../lib/store.js'
+
+async function fixture(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-writing-workbench-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  return new WorkbenchStore(root)
+}
+
+test('a fresh workbench has a usable empty state', async (t) => {
+  const store = await fixture(t)
+  const state = await store.read()
+  assert.deepEqual(state, emptyWorkbenchState())
+  assert.equal(state.revision, 0)
+  assert.deepEqual(await store.overview(), {
+    root: store.root,
+    schema: 1,
+    revision: 0,
+    updatedAt: state.updatedAt,
+    projects: [],
+    rules: [],
+    candidates: [],
+    history: [],
+  })
+})
+
+test('createProject makes a path-safe unique project and records it', async (t) => {
+  const store = await fixture(t)
+  const first = await store.createProject({ title: 'Harness 的上下文压缩', description: '技术评审' })
+  const second = await store.createProject({ title: 'Harness 的上下文压缩' })
+  assert.equal(first.project.id, 'harness')
+  assert.equal(second.project.id, 'harness-2')
+  assert.equal(first.project.stage, 'brief')
+  assert.equal(first.project.description, '技术评审')
+  assert.equal(second.project.description, '')
+  assert.equal(first.state.revision, 1)
+  assert.equal(second.state.revision, 2)
+  assert.equal(second.state.history.length, 2)
+  assert.match(second.state.history[0].id, /^evt-/)
+  assert.equal(second.state.projects.length, 2)
+
+  const state = await store.read()
+  assert.equal(state.projects.length, 2)
+  assert.equal(state.projects[0].title, 'Harness 的上下文压缩')
+
+  const dir = store.projectDir(first.project.id)
+  assert.equal((await readFile(path.join(store.root, 'state.json'), 'utf8')).includes('Harness 的上下文压缩'), true)
+  await mkdir(dir, { recursive: true })
+})
+
+test('createProject rejects empty titles and bad descriptions', async (t) => {
+  const store = await fixture(t)
+  await assert.rejects(() => store.createProject({ title: '   ' }), (error) => error instanceof WorkbenchError && error.code === 'invalid-input')
+  await assert.rejects(() => store.createProject({ title: 'x', description: 42 }), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => store.createProject(null), (error) => error.code === 'invalid-input')
+  assert.equal((await store.read()).projects.length, 0)
+})
+
+test('stage changes are recorded and invalid stages/ids are rejected', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'A study' })
+
+  const changed = await store.setProjectStage({ projectId: project.id, stage: 'review', nextAction: '确认审稿意见' })
+  assert.equal(changed.project.stage, 'review')
+  assert.equal(changed.project.nextAction, '确认审稿意见')
+  assert.equal(changed.state.history.at(-1).kind, 'stage-changed')
+  assert.equal(changed.state.history.at(-1).from, 'brief')
+  assert.equal(changed.state.history.at(-1).to, 'review')
+
+  await assert.rejects(() => store.setProjectStage({ projectId: project.id, stage: 'publish' }), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => store.setProjectStage({ projectId: '../escape', stage: 'review' }), (error) => error.code === 'invalid-project-id')
+  await assert.rejects(() => store.setProjectStage({ projectId: 'missing', stage: 'review' }), (error) => error.code === 'project-not-found')
+})
+
+test('workbench candidates need confirmation and move into rules only then', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'A study' })
+  await store.setProjectStage({ projectId: project.id, stage: 'review' })
+
+  const proposed = await store.proposeCandidate({
+    projectId: project.id,
+    text: '每节开头先给一句核心判断。',
+    category: 'writing',
+    scope: 'workbench',
+    rationale: '同一条反馈在几个小节里重复出现。',
+    evidence: '用户：这段不易理解。',
+  })
+  assert.equal(proposed.candidate.scope, 'workbench')
+  assert.equal(proposed.candidate.projectId, null)
+  assert.equal(proposed.state.rules.length, 0)
+  assert.equal(proposed.state.candidates.length, 1)
+  assert.equal(proposed.state.revision, 3)
+
+  await assert.rejects(
+    () => store.proposeCandidate({ text: '每节开头先给一句核心判断。', scope: 'workbench' }),
+    (error) => error.code === 'duplicate-candidate',
+  )
+
+  const confirmed = await store.confirmCandidate({ candidateId: proposed.candidate.id })
+  assert.equal(confirmed.state.candidates.length, 0)
+  assert.equal(confirmed.state.rules.length, 1)
+  assert.equal(confirmed.rule.text, '每节开头先给一句核心判断。')
+  assert.equal(confirmed.rule.scope, 'workbench')
+  assert.equal(confirmed.rule.fromCandidate, proposed.candidate.id)
+  assert.equal(confirmed.state.history.at(-1).kind, 'candidate-accepted')
+  assert.equal(confirmed.state.history.at(-1).ruleId, confirmed.rule.id)
+})
+
+test('project-scoped candidates become explicit exceptions and can be revoked', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'A study' })
+  const other = await store.createProject({ title: 'Other study' })
+
+  await assert.rejects(
+    () => store.proposeCandidate({ text: 'This one keeps more detail.', scope: 'project' }),
+    (error) => error.code === 'invalid-project-id',
+  )
+  const proposed = await store.proposeCandidate({
+    projectId: project.id,
+    text: '这个项目可以保留更多实现细节。',
+    category: 'writing',
+    scope: 'project',
+    rationale: '本项目是团队实现规范，读者要照着做。',
+  })
+  const confirmed = await store.confirmCandidate({ candidateId: proposed.candidate.id })
+  assert.equal(confirmed.rule.scope, 'project')
+  assert.equal(confirmed.rule.projectId, project.id)
+  assert.notEqual(confirmed.rule.projectId, other.project.id)
+
+  const overview = await store.overview()
+  assert.equal(overview.rules[0].projectId, project.id)
+  assert.equal(overview.candidates.length, 0)
+
+  const revoked = await store.revokeRule({ ruleId: confirmed.rule.id })
+  assert.equal(revoked.state.rules.length, 0)
+  assert.equal(revoked.state.history.at(-1).kind, 'rule-revoked')
+  assert.equal(revoked.state.history.at(-1).rule.text, '这个项目可以保留更多实现细节。')
+  await assert.rejects(() => store.revokeRule({ ruleId: confirmed.rule.id }), (error) => error.code === 'rule-not-found')
+})
+
+test('rejecting a candidate keeps an auditable record and scope can be widened', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'A study' })
+
+  const a = await store.proposeCandidate({ text: 'Rule A', projectId: project.id, scope: 'project' })
+  const rejected = await store.rejectCandidate({ candidateId: a.candidate.id })
+  assert.equal(rejected.state.candidates.length, 0)
+  assert.equal(rejected.state.history.at(-1).kind, 'candidate-rejected')
+
+  const b = await store.proposeCandidate({ text: 'Rule B', projectId: project.id, scope: 'project' })
+  const confirmed = await store.confirmCandidate({ candidateId: b.candidate.id, scope: 'workbench' })
+  await assert.rejects(() => store.confirmCandidate({ candidateId: b.candidate.id }), (error) => error.code === 'candidate-not-found')
+  assert.equal(confirmed.rule.scope, 'workbench')
+  assert.equal(confirmed.rule.projectId, null)
+})
+
+test('scope override to project needs a project on the candidate', async (t) => {
+  const store = await fixture(t)
+  const globalCandidate = await store.proposeCandidate({ text: 'A shared rule', scope: 'workbench' })
+  await assert.rejects(
+    () => store.confirmCandidate({ candidateId: globalCandidate.candidate.id, scope: 'project' }),
+    (error) => error.code === 'invalid-input',
+  )
+})
+
+test('overview exposes artifact presence without storing article text', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'A study' })
+  let overview = await store.overview()
+  assert.deepEqual(overview.projects[0].artifacts, {
+    brief: false,
+    sources: false,
+    outline: false,
+    article: false,
+    reviews: false,
+    wechat: false,
+  })
+
+  await writeFile(path.join(store.projectDir(project.id), 'BRIEF.md'), '# brief\n', 'utf8')
+  await mkdir(path.join(store.projectDir(project.id), 'sources'), { recursive: true })
+  await mkdir(path.join(store.projectDir(project.id), 'publish', 'wechat'), { recursive: true })
+  await writeFile(path.join(store.projectDir(project.id), 'article.md'), 'do not put this in state.json\n', 'utf8')
+
+  overview = await store.overview()
+  assert.equal(overview.projects[0].artifacts.brief, true)
+  assert.equal(overview.projects[0].artifacts.sources, true)
+  assert.equal(overview.projects[0].artifacts.wechat, true)
+  assert.equal(overview.projects[0].artifacts.article, true)
+  assert.equal(overview.projects[0].artifacts.outline, false)
+  assert.equal(JSON.stringify(overview).includes('do not put this in state.json'), false)
+})
+
+test('state writes are atomic enough to survive a malformed state file and reject it loudly', async (t) => {
+  const store = await fixture(t)
+  await writeFile(path.join(store.root, 'state.json'), '{ nope', 'utf8')
+  await assert.rejects(() => store.read(), (error) => error.code === 'state-invalid')
+  await assert.rejects(() => store.createProject({ title: 'x' }), (error) => error.code === 'state-invalid')
+})
+
+test('concurrent mutations share one queue and keep unique ids', async (t) => {
+  const store = await fixture(t)
+  await Promise.all([
+    store.createProject({ title: 'Same title' }),
+    store.createProject({ title: 'Same title' }),
+    store.createProject({ title: 'Same title' }),
+  ])
+  const state = await store.read()
+  assert.equal(state.projects.length, 3)
+  assert.equal(new Set(state.projects.map((project) => project.id)).size, 3)
+  assert.equal(state.revision, 3)
+})
+
+test('resolveRoot expands the home shortcut and leaves explicit paths absolute', () => {
+  const home = os.homedir()
+  assert.equal(resolveRoot('~'), home)
+  assert.equal(resolveRoot('~/writing-test'), path.join(home, 'writing-test'))
+  assert.equal(resolveRoot('/tmp/ww-root'), '/tmp/ww-root')
+  assert.equal(resolveRoot(''), path.join(home, 'git', 'src', 'github.com', 'flyer103', 'writing'))
+})

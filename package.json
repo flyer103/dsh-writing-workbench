@@ -1,0 +1,67 @@
+{
+  "name": "@flyer103/dsh-writing-workbench",
+  "version": "0.1.0",
+  "description": "DSH writing workbench: an independent writing space for long-form technical articles, review, evolving rules, and a WeChat publication handoff.",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib",
+    "docs",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml",
+    "dsh.plugin.json",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check lib/index.js && node --check lib/client.js && node --check lib/store.js && node --check lib/audit.js && node --check lib/wechat.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-locale"
+      ],
+      "platform": "web"
+    }
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.4",
+    "node": ">=22"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "writing",
+    "editorial",
+    "wechat"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "flyer103",
+    "email": "flyer103@gmail.com",
+    "url": "https://github.com/flyer103"
+  },
+  "homepage": "https://github.com/flyer103/dsh-writing-workbench#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flyer103/dsh-writing-workbench.git"
+  },
+  "bugs": {
+    "url": "https://github.com/flyer103/dsh-writing-workbench/issues"
+  }
+}
