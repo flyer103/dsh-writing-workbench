@@ -69,6 +69,75 @@ test('buildTool exposes the writing_workbench action schema and executes state',
   assert.match(rendered[0].text, /"ok": true/)
 })
 
+test('state with projectId returns only the selected project view', async (t) => {
+  const store = await fixture(t)
+  const harness = await performAction(store, { action: 'create-project', title: 'Harness 的上下文压缩', description: '五家 harness 与压缩的代价' })
+  const agent = await performAction(store, { action: 'create-project', title: '多 Agent 协作的演进', description: 'multi-agent 演进' })
+  await performAction(store, {
+    action: 'propose-rule',
+    projectId: harness.project.id,
+    text: '共享模板候选',
+    scope: 'workbench',
+    rationale: '来自五家 harness 的评审',
+    evidence: 'BRIEF 承诺比较五家 harness',
+  })
+  const pending = await performAction(store, {
+    action: 'propose-rule',
+    projectId: harness.project.id,
+    text: 'harness 专用候选',
+    scope: 'project',
+    rationale: '五家 harness 的专属理由',
+    evidence: '五家 harness 的专属证据',
+  })
+  assert.equal(pending.candidate.scope, 'project')
+
+  const scoped = await performAction(store, { action: 'state', projectId: agent.project.id })
+  assert.equal(scoped.state.scope, 'project')
+  assert.equal(scoped.state.projectId, agent.project.id)
+  assert.deepEqual(scoped.state.projects.map((project) => project.id), [agent.project.id])
+  assert.equal(scoped.state.candidates.length, 1)
+  assert.equal(scoped.state.candidates[0].text, '共享模板候选')
+  assert.equal('evidence' in scoped.state.candidates[0], false)
+  assert.equal(JSON.stringify(scoped.state).includes('五家 harness'), false)
+  assert.equal(scoped.state.history.every((entry) => entry.projectId === agent.project.id), true)
+
+  const full = await performAction(store, { action: 'state' })
+  assert.equal(full.state.projects.length, 2)
+  assert.equal(full.state.candidates.some((candidate) => candidate.evidence === '五家 harness 的专属证据'), true)
+
+  const tool = buildTool(store)
+  assert.match(tool.parameters.properties.projectId.description, /state/)
+  const viaTool = await tool.execute({ action: 'state', projectId: harness.project.id })
+  assert.equal(viaTool.state.scope, 'project')
+
+  const moved = await tool.execute({ action: 'set-stage', projectId: agent.project.id, stage: 'outline' })
+  assert.equal(moved.project.stage, 'outline')
+  assert.equal('state' in moved, false)
+  const proposed = await tool.execute({
+    action: 'propose-rule',
+    projectId: agent.project.id,
+    text: 'Agent 会话新候选',
+    scope: 'workbench',
+    rationale: '来自 Agent 文章',
+    evidence: 'Agent 文章的证据',
+  })
+  assert.equal(proposed.candidate.text, 'Agent 会话新候选')
+  assert.equal('state' in proposed, false)
+  const confirmed = await tool.execute({ action: 'confirm-rule', candidateId: proposed.candidate.id })
+  assert.equal('state' in confirmed, false)
+  assert.equal('rule' in confirmed, true)
+  const refreshed = await tool.execute({ action: 'state', projectId: agent.project.id })
+  assert.equal(refreshed.state.projectId, agent.project.id)
+  assert.equal(refreshed.state.rules.some((rule) => rule.text === 'Agent 会话新候选'), true)
+  assert.equal(JSON.stringify(refreshed).includes('五家 harness'), false)
+
+  const uiResult = await performAction(store, { action: 'set-stage', projectId: agent.project.id, stage: 'draft' })
+  assert.equal(uiResult.state.projects.length, 2)
+
+  await assert.rejects(() => performAction(store, { action: 'state', projectId: 'missing' }), (error) => error.code === 'project-not-found')
+  await assert.rejects(() => performAction(store, { action: 'state', projectId: '../escape' }), (error) => error.code === 'invalid-project-id')
+})
+
 test('readJson rejects oversized and malformed bodies', async () => {
   const { readJson } = await import('../lib/index.js').then((module) => module.__internals)
   const { Readable } = await import('node:stream')

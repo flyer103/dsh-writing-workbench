@@ -199,6 +199,96 @@ test('overview exposes artifact presence without storing article text', async (t
   assert.equal(JSON.stringify(overview).includes('do not put this in state.json'), false)
 })
 
+test('a project-scoped overview keeps other projects out of the writing context', async (t) => {
+  const store = await fixture(t)
+  const harness = (await store.createProject({ title: 'Harness 的上下文压缩', description: '五家 harness 与压缩的代价' })).project
+  const agent = (await store.createProject({ title: '多 Agent 协作的演进', description: 'multi-agent 演进' })).project
+  await store.setProjectStage({ projectId: agent.id, stage: 'research' })
+
+  const sharedCandidate = await store.proposeCandidate({
+    projectId: harness.id,
+    text: '共享模板候选',
+    category: 'template',
+    scope: 'workbench',
+    rationale: '来自五家 harness 的评审',
+    evidence: 'BRIEF 承诺比较五家 harness',
+  })
+  const sharedRuleCandidate = await store.proposeCandidate({
+    projectId: harness.id,
+    text: '共享写作规则',
+    category: 'writing',
+    scope: 'workbench',
+    rationale: '五家 harness 审稿中重复出现',
+    evidence: '五家 harness 的审稿意见',
+  })
+  await store.confirmCandidate({ candidateId: sharedRuleCandidate.candidate.id })
+  await store.proposeCandidate({
+    projectId: harness.id,
+    text: 'harness 专用候选',
+    category: 'writing',
+    scope: 'project',
+    rationale: '五家 harness 的专属理由',
+    evidence: '五家 harness 的专属证据',
+  })
+  await store.proposeCandidate({
+    projectId: agent.id,
+    text: 'Agent 专用候选',
+    category: 'writing',
+    scope: 'project',
+    rationale: 'Agent 文章的审稿意见',
+    evidence: 'Agent 文章的证据',
+  })
+  const agentRuleCandidate = await store.proposeCandidate({
+    projectId: agent.id,
+    text: 'Agent 专用规则',
+    category: 'workflow',
+    scope: 'project',
+    rationale: 'Agent 文章的工作流意见',
+    evidence: 'Agent 文章的工作流证据',
+  })
+  await store.confirmCandidate({ candidateId: agentRuleCandidate.candidate.id })
+  await store.setProjectStage({ projectId: harness.id, stage: 'review', nextAction: '确认五家 harness 名单' })
+
+  const scoped = await store.overview(agent.id)
+  assert.equal(scoped.scope, 'project')
+  assert.equal(scoped.projectId, agent.id)
+  assert.deepEqual(scoped.projects.map((project) => project.id), [agent.id])
+  assert.equal(scoped.projects[0].stage, 'research')
+
+  const sharedRule = scoped.rules.find((rule) => rule.text === '共享写作规则')
+  assert.ok(sharedRule)
+  assert.deepEqual(Object.keys(sharedRule).sort(), ['category', 'createdAt', 'id', 'scope', 'text'])
+  assert.deepEqual(scoped.rules.map((rule) => rule.text).sort(), ['Agent 专用规则', '共享写作规则'])
+  const ownRule = scoped.rules.find((rule) => rule.text === 'Agent 专用规则')
+  assert.ok(ownRule)
+  assert.equal(ownRule.evidence, 'Agent 文章的工作流证据')
+  assert.equal(ownRule.projectId, agent.id)
+
+  const sharedPending = scoped.candidates.find((candidate) => candidate.id === sharedCandidate.candidate.id)
+  assert.ok(sharedPending)
+  assert.deepEqual(Object.keys(sharedPending).sort(), ['category', 'id', 'scope', 'text'])
+  assert.deepEqual(scoped.candidates.map((candidate) => candidate.text).sort(), ['Agent 专用候选', '共享模板候选'])
+  const ownPending = scoped.candidates.find((candidate) => candidate.text === 'Agent 专用候选')
+  assert.ok(ownPending)
+  assert.equal(ownPending.evidence, 'Agent 文章的证据')
+
+  assert.ok(scoped.history.length > 0)
+  assert.ok(scoped.history.every((entry) => entry.projectId === agent.id))
+  assert.equal(scoped.history.some((entry) => entry.kind === 'stage-changed' && entry.to === 'review'), false)
+  assert.equal(JSON.stringify(scoped).includes('五家 harness'), false)
+  assert.equal(JSON.stringify(scoped).includes('多 Agent 协作的演进'), true)
+
+  const full = await store.overview()
+  assert.equal(full.projects.length, 2)
+  assert.equal(full.rules.find((rule) => rule.text === '共享写作规则').evidence, '五家 harness 的审稿意见')
+  assert.equal(full.candidates.find((candidate) => candidate.id === sharedCandidate.candidate.id).evidence, 'BRIEF 承诺比较五家 harness')
+  assert.equal(full.history.some((entry) => entry.projectId === harness.id), true)
+
+  await assert.rejects(() => store.overview('missing'), (error) => error.code === 'project-not-found')
+  await assert.rejects(() => store.overview('../escape'), (error) => error.code === 'invalid-project-id')
+  await assert.rejects(() => store.overview(42), (error) => error.code === 'invalid-project-id')
+})
+
 test('state writes are atomic enough to survive a malformed state file and reject it loudly', async (t) => {
   const store = await fixture(t)
   await writeFile(path.join(store.root, 'state.json'), '{ nope', 'utf8')

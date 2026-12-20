@@ -126,6 +126,8 @@ test('prompt templates always name the skill and project', () => {
     assert.match(prompt, /writing-workbench skill/)
     assert.match(prompt, /harness/)
     assert.match(prompt, /Harness 的上下文压缩/)
+    assert.match(prompt, /action: "state"|state/)
+    assert.match(prompt, /projectId: "harness"/)
   }
   assert.match(promptFor('review', project), /先不改正文/)
   assert.match(promptFor('wechat', project), /publish\/wechat\//)

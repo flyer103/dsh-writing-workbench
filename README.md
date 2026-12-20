@@ -68,6 +68,7 @@ Rule scope:
 ## Known boundaries
 
 - The three project-page actions call `uiWorkspace.startSession(undefined, { prompt })` to open a new session. They do not record a session id or permanently bind a DSH session to a project.
+- Each action prompt carries the project id, and the skill passes it to `writing_workbench state`. That returns a project-scoped view: the current project, shared workbench rules, shared candidate texts, and this project's own candidates and history. Other projects' descriptions, candidate evidence and history stay out of the session context.
 - Creating a project only creates its folder and state. The writing session produces `BRIEF.md`, `OUTLINE.md`, `article.md` and the rest; a missing file means the stage has not been reached.
 - **Continue writing** has been verified through opening a new session, pre-filling the prompt, and sending it: the `writing-workbench` skill read the workbench state and rules, drafted `BRIEF.md`, and stopped at the confirmation gate. A disposable sample project also verified the review flow: the review wrote a report without changing the article, proposed three candidates, and one candidate was confirmed and revoked through the Evolution and Rules UI. The test project was then removed.
 - Rule candidates after a review depend on the model following the skill and calling `writing_workbench`. The plugin does not force a review turn to produce them.

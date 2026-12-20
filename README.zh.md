@@ -68,6 +68,7 @@ writing/
 ## 已知边界
 
 - 项目页的三个按钮通过 `uiWorkspace.startSession(undefined, { prompt })` 打开新会话。它们不保存会话 id，也不把某个 DSH session 固定绑定到项目上。
+- 三个入口的提示词都带上项目 id，由 skill 传给 `writing_workbench state`。它返回按项目收窄的视图：当前项目、共享规则、共享候选的规则文本，以及本项目自己的候选和历史。其他项目的描述、候选证据和历史不进入会话上下文。
 - 新建项目只创建项目目录和状态。`BRIEF.md`、`OUTLINE.md`、`article.md` 等由写作会话生成；缺失就是阶段未到。
 - **Continue writing** 已验证到：打开新会话、预填正确提示词、发送后 `writing-workbench` skill 读取状态和工作台规则，生成 `BRIEF.md` 草案并停在确认点。另用一个临时样例验证了审稿流程：审稿写入报告、不改正文、提出 3 条候选；一条候选在 Evolution 中确认、在 Rules 中撤销。测试项目随后已移除。
 - 审稿后的规则候选依赖模型按 skill 调用 `writing_workbench` 提出；插件没有在审稿结束后自动强制它这么做。

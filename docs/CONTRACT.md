@@ -100,7 +100,7 @@ Actions accepted by the HTTP endpoint and the `writing_workbench` tool:
 
 | action | fields | effect |
 |---|---|---|
-| `state` | — | read-only; returns the overview |
+| `state` | optional `projectId` | read-only; returns the full overview, or only the scoped project view when `projectId` is given |
 | `create-project` | `title`, optional `description` | create folder and project at stage `brief` |
 | `set-stage` | `projectId`, `stage`, optional `nextAction` | change lifecycle state and append history |
 | `propose-rule` | `text`, optional `category`, `scope`, `projectId`, `rationale`, `evidence` | add a pending candidate; no rule is created |
@@ -111,6 +111,17 @@ Actions accepted by the HTTP endpoint and the `writing_workbench` tool:
 
 The client uses only `create-project`, `confirm-rule`, `reject-rule`, and `revoke-rule`. The skill uses the model tool for all actions.
 
+### Project-scoped state
+
+`state` with a `projectId` returns a project-scoped view instead of the full overview. An invalid id returns `invalid-project-id`; an unknown id returns `project-not-found`.
+
+- `scope` is `"project"`, `projectId` echoes the selected id, and `projects` contains only that project (with `artifacts`).
+- `rules` contains every workbench-scoped rule reduced to `id`, `text`, `category`, `scope`, `createdAt`, plus the full records of rules scoped to this project. Shared rules keep their provenance (`rationale`, `evidence`, `fromCandidate`) only in the full overview.
+- `candidates` contains every workbench-scoped candidate reduced to `id`, `text`, `category`, `scope`, plus the full records of candidates scoped to this project. Other projects' candidates are omitted.
+- `history` contains only entries whose `projectId` is this project (last 80). Workbench-level events without a `projectId` are omitted.
+
+The full overview (no `projectId`, and `GET /writing-workbench/api/state`) is unchanged and remains the source for the workbench UI. Starting a conversation from the project page includes the project id in the prompt and tells the skill to pass it as `projectId` to `state`, so a new article's session does not receive other projects' descriptions, candidate evidence or history.
+
 Errors use `{ "ok": false, "code": "<code>", "message": "…" }`. Current codes include `invalid-input`, `invalid-project-id`, `project-not-found`, `rule-not-found`, `candidate-not-found`, `duplicate-rule`, `duplicate-candidate`, `unknown-action`, `state-invalid`, `invalid-json`, `payload-too-large`. A non-GET/POST method returns 405.
 
 No other route is registered.
@@ -119,19 +130,21 @@ No other route is registered.
 
 ### Skill `writing-workbench`
 
-Registered globally through `ctx.skills.register` while the Host plugin is alive. Its body is `lib/skill.md`. It contains the lifecycle, the editing contract, the user's baseline editorial rules, the review → candidate rule process, and the WeChat handoff rules. Before editing a project, the skill calls `writing_workbench` with `action: "state"`.
+Registered globally through `ctx.skills.register` while the Host plugin is alive. Its body is `lib/skill.md`. It contains the lifecycle, the editing contract, the user's baseline editorial rules, the review → candidate rule process, and the WeChat handoff rules. Before editing a project, the skill calls `writing_workbench` with `action: "state"`; when a project id is supplied, it passes that id as `projectId` and works only from the scoped view.
 
 ### Tool `writing_workbench`
 
 Registered through `ctx.tools.register` when a tools service is present. Parameters are a plain JSON Schema: `action` is required and has the same enum as above. Successful output is a JSON object, rendered as pretty-printed text:
 
-- `state` → `{ "state": overview }`
-- create / stage → also `project`
-- propose → also `candidate`
-- confirm → also `rule`
-- reject → also `candidate`
-- revoke → also `rule`
-- prepare-wechat → also `project`, `pack` (paths, articleCreated/metaCreated, image counts and missing images)
+- `state` → `{ "state": overview }`, or the project-scoped view when `projectId` is passed
+- create / stage → `project`
+- propose → `candidate`
+- confirm → `rule`
+- reject → `candidate`
+- revoke → `rule`
+- prepare-wechat → `project`, `pack` (paths, articleCreated/metaCreated, image counts and missing images)
+
+The tool omits the full `state` overview from every mutating action's result so a project session never regains the unscoped workbench view after its first update. Call `state` with the current `projectId` to refresh the scoped view. The HTTP action route still returns `{ ok: true, state: overview, …result }` for the workbench UI.
 
 The `prepare-wechat` action:
 - requires `article.md`; missing article returns `article-not-found`;
@@ -155,7 +168,7 @@ The Client module (`lib/client.js`) loads through `window.__ModuleLoader__` with
 - `locale` namespace `writing-workbench`, dictionaries `zh` and `en`
 - `inject` = `['slots', 'locale']`
 
-The page reads `/writing-workbench/api/state` on mount and uses `/writing-workbench/api/action` for its buttons. The three project conversation actions inject `onStartSession(prompt)` through the slot's `inject` callback. It calls `ctx.get('uiWorkspace').startSession(undefined, { prompt })`; the UI itself does not write article files.
+The page reads `/writing-workbench/api/state` on mount and uses `/writing-workbench/api/action` for its buttons. The three project conversation actions inject `onStartSession(prompt)` through the slot's `inject` callback. Each prompt names the skill and project and tells the skill to pass the project id to `state`. It calls `ctx.get('uiWorkspace').startSession(undefined, { prompt })`; the UI itself does not write article files.
 
 ## Verification boundary
 
@@ -163,6 +176,7 @@ The page reads `/writing-workbench/api/state` on mount and uses `/writing-workbe
 - Installed verification: DSH `0.3.0-rc.4`, desktop profile. The left-sidebar entry, empty workbench page, new-project form, and created project page were observed in the running app.
 - Observed after installation: the **Continue writing** button opens a new DSH session and pre-fills the composer with the intended prompt. The prompt is not auto-sent.
 - Observed after pressing Send: the skill loaded, called `writing_workbench` state, read the pending candidate without confirming it, wrote a `BRIEF.md` draft, set the project next action, and stopped at the brief confirmation gate. The stage stayed `brief`.
+- Project-scoped state isolation and the project-id prompt text are covered by store, Host and Client unit tests. Re-running the installed Desktop GUI check after a plugin reload is still pending.
 - Disposable-project verification: a sample article was reviewed through the Review button. The skill wrote a review report, did not change `article.md`, proposed three candidates, left the existing candidate untouched, and stopped for the user's selection. One candidate was confirmed through the Evolution UI (rule appeared in Rules), then revoked through the Rules UI. `prepare-wechat` was called on the same fixture and produced `article.md`, `meta.json`, `images.json` and `handoff.md`; the fixture directory was removed and the pre-test state file restored.
 - md.doocs.org check: the full article was imported in headless Chrome via File → Import → Markdown → Web URL from a local HTTP server. The preview rendered headings, tables, code blocks and four images (all `naturalWidth` > 0) with no console errors. This used absolute local image URLs; the relative-image upload flow and an actual published WeChat draft were not verified by this run. Screenshot: `docs/verification/md-doocs-import.png`.
 - Not yet verified: intended relative-image upload behavior in md.doocs.org and a real published WeChat draft; the user's own answers to the BRIEF confirmation questions.

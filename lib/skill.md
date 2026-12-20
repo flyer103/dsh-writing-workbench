@@ -4,10 +4,11 @@ Use this skill for any work inside the DSH **Writing Workbench**: starting or re
 
 ## Orient first
 
-1. Call the `writing_workbench` tool with `action: "state"`.
-2. The result gives the workbench root, existing projects, active rules, pending rule candidates and history.
-3. If the user named a project, select it. If it is ambiguous, ask which project. Never create a duplicate project because a title looks similar.
-4. Read the latest project files before changing anything. Normal DSH file tools are the authority for the article text; this tool only holds the project index and workbench rules.
+1. The workbench conversation prompts supply a project id. Call `writing_workbench` with `action: "state"` and that `projectId`. The result gives the workbench root, only the current project, the shared workbench rules, the texts of shared pending candidates, and that project's own rules, candidates and history.
+2. Without a project id, call `action: "state"` for the full workbench overview, then select the project the user named. If it is ambiguous, ask which project. Never create a duplicate project because a title looks similar.
+3. Once a project is selected, its scoped state is the only project context for this article. Do not use other projects' descriptions, candidates, evidence or history, and do not call the full overview just to fetch them.
+4. A mutating call returns only the changed record, not the overview. Call `action: "state"` with the same `projectId` again when you need the refreshed project view.
+5. Read the latest project files before changing anything. Normal DSH file tools are the authority for the article text; this tool only holds the project index and workbench rules.
 
 ## Project files
 
