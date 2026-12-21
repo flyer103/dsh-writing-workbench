@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile, mkdir, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile, mkdir, stat, utimes } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {
@@ -416,6 +416,82 @@ test('delete tolerates a missing folder and rolls the move back on write failure
   assert.equal(await readFile(path.join(dir, 'article.md'), 'utf8'), 'keep\n')
   const state = await store.read()
   assert.equal(state.projects.some((project) => project.id === retry.id && !project.deletedAt && project.archivedAt), true)
+})
+
+test('the review loop tracks review rounds, re-review, approval and manual revision', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'Loop study' })
+  const dir = store.projectDir(project.id)
+  const articlePath = path.join(dir, 'article.md')
+  const reviewsDir = path.join(dir, 'reviews')
+  await mkdir(reviewsDir, { recursive: true })
+
+  let overview = await store.overview(project.id)
+  assert.equal(overview.projects[0].review.status, 'unavailable')
+  assert.equal(overview.projects[0].review.rounds, 0)
+  assert.equal(overview.projects[0].review.latestReport, null)
+  await assert.rejects(() => store.approveReview({ projectId: project.id }), (error) => error.code === 'review-not-ready')
+
+  await writeFile(articlePath, '# Article v1\n', 'utf8')
+  await utimes(articlePath, new Date('2026-12-21T10:00:00Z'), new Date('2026-12-21T10:00:00Z'))
+  overview = await store.overview(project.id)
+  assert.equal(overview.projects[0].review.status, 'unreviewed')
+  await assert.rejects(() => store.approveReview({ projectId: project.id }), (error) => error.code === 'review-not-ready')
+
+  const firstReview = path.join(reviewsDir, '2026-12-21-review-1.md')
+  await writeFile(firstReview, '# Review 1\n', 'utf8')
+  await utimes(firstReview, new Date('2026-12-21T11:00:00Z'), new Date('2026-12-21T11:00:00Z'))
+  await writeFile(path.join(reviewsDir, 'notes.txt'), 'ignored', 'utf8')
+  overview = await store.overview(project.id)
+  assert.equal(overview.projects[0].review.status, 'awaiting-confirmation')
+  assert.equal(overview.projects[0].review.rounds, 1)
+  assert.equal(overview.projects[0].review.latestReport, 'reviews/2026-12-21-review-1.md')
+
+  await writeFile(articlePath, '# Article v2\n', 'utf8')
+  await utimes(articlePath, new Date('2026-12-21T12:00:00Z'), new Date('2026-12-21T12:00:00Z'))
+  overview = await store.overview(project.id)
+  assert.equal(overview.projects[0].review.status, 'needs-re-review')
+  await assert.rejects(() => store.approveReview({ projectId: project.id }), (error) => error.code === 'review-not-ready')
+
+  const secondReview = path.join(reviewsDir, '2026-12-21-review-2.md')
+  await writeFile(secondReview, '# Review 2\n', 'utf8')
+  await utimes(secondReview, new Date('2026-12-21T13:00:00Z'), new Date('2026-12-21T13:00:00Z'))
+  overview = await store.overview(project.id)
+  assert.equal(overview.projects[0].review.status, 'awaiting-confirmation')
+  assert.equal(overview.projects[0].review.rounds, 2)
+  assert.equal(overview.projects[0].review.latestReport, 'reviews/2026-12-21-review-2.md')
+
+  const approved = await store.approveReview({ projectId: project.id })
+  assert.equal(typeof approved.project.reviewApprovedAt, 'string')
+  assert.equal(approved.state.history.at(-1).kind, 'review-approved')
+  overview = await store.overview(project.id)
+  assert.equal(overview.projects[0].review.status, 'approved')
+  assert.equal(overview.projects[0].review.approvedAt, approved.project.reviewApprovedAt)
+
+  const historyAfterApprove = (await store.read()).history.length
+  await store.approveReview({ projectId: project.id })
+  assert.equal((await store.read()).history.length, historyAfterApprove)
+
+  const thirdReview = path.join(reviewsDir, '2026-12-21-review-3.md')
+  await writeFile(thirdReview, '# Review 3\n', 'utf8')
+  const afterApproval = new Date(Date.parse(approved.project.reviewApprovedAt) + 5)
+  await utimes(thirdReview, afterApproval, afterApproval)
+  overview = await store.overview(project.id)
+  assert.equal(overview.projects[0].review.status, 'awaiting-confirmation')
+  assert.equal(overview.projects[0].review.rounds, 3)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await store.approveReview({ projectId: project.id })
+  overview = await store.overview(project.id)
+  assert.equal(overview.projects[0].review.status, 'approved')
+
+  await writeFile(articlePath, '# Article v3\n', 'utf8')
+  await utimes(articlePath, new Date('2026-12-21T14:00:00Z'), new Date('2026-12-21T14:00:00Z'))
+  overview = await store.overview(project.id)
+  assert.equal(overview.projects[0].review.status, 'needs-re-review')
+  assert.equal(overview.projects[0].review.approvedAt, null)
+
+  await store.archiveProject({ projectId: project.id })
+  await assert.rejects(() => store.approveReview({ projectId: project.id }), (error) => error.code === 'project-archived')
 })
 
 test('state writes are atomic enough to survive a malformed state file and reject it loudly', async (t) => {

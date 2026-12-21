@@ -57,7 +57,7 @@ writing-workbench/
 1. Open **Writing workbench** from the left sidebar.
 2. Use **New project** to create a project. It starts in the `brief` stage.
 3. On the project page, **Continue writing** opens a normal DSH session and pre-fills the composer with the prompt. Press Send, and the conversation handles brief, research, outline and drafting.
-4. **Review** and **Prepare WeChat pack** use the same mechanism: a new DSH session with the corresponding intent prompt. They do not modify project files themselves.
+4. **Deliverables** shows a **Review loop** after `reviews/` once an article exists: `Review ⇄ Revise → Approve`. Review and revision repeat until you click **Approve**; any later edit to the article, including your own requested revision, makes the approval stale and returns to **Needs re-review**. **Revise** is available whenever an article exists; without a specific request it lists the latest report's findings and waits for your selection. Loop buttons open a DSH session with the matching prompt; **Approve** is a workbench-only action, not available to the model tool.
 5. Rule candidates live on the **Evolution** page. Nothing becomes active before you confirm it; confirmed rules can be revoked from **Rules**.
 
 Rule scope:
@@ -68,7 +68,7 @@ Rule scope:
 
 ## Known boundaries
 
-- The three project-page actions call `uiWorkspace.startSession(undefined, { prompt })` to open a new session. They do not record a session id or permanently bind a DSH session to a project.
+- The project-page actions call `uiWorkspace.startSession(undefined, { prompt })` to open a new session. They do not record a session id or permanently bind a DSH session to a project.
 - Archive is a state and UI guard. The plugin's tool refuses project writes on archived projects, but ordinary file tools can still edit files in an archived folder.
 - Delete moves the folder to `.trash/`; there is no UI to empty it. Close any active writing session for the project before deleting, because a session still writing to the old path can recreate an orphan folder.
 - Each action prompt carries the project id, and the skill passes it to `writing_workbench state`. That returns a project-scoped view: the current project, shared workbench rules, shared candidate texts, and this project's own candidates and history. Other projects' descriptions, candidate evidence and history stay out of the session context.
@@ -76,6 +76,7 @@ Rule scope:
 - **Continue writing** has been verified through opening a new session, pre-filling the prompt, and sending it: the `writing-workbench` skill read the workbench state and rules, drafted `BRIEF.md`, and stopped at the confirmation gate. A disposable sample project also verified the review flow: the review wrote a report without changing the article, proposed three candidates, and one candidate was confirmed and revoked through the Evolution and Rules UI. The test project was then removed.
 - Rule candidates after a review depend on the model following the skill and calling `writing_workbench`. The plugin does not force a review turn to produce them.
 - There is no UI yet for importing an individual existing project folder; choosing a workbench folder reads its `state.json` and `projects/`.
+- Review approval is recorded only through the workbench's **Approve** button; the model tool cannot approve a review, and editing the article after approval invalidates it.
 - Only Chinese and English UI are provided. There is no standalone article editor, comment threads or multi-user collaboration.
 - WeChat layout is still manual in md.doocs.org. Relative image paths (for example `figures/fig.png`) must be uploaded or served through a local md-cli before layout; the skill asks for an `images.json` inventory. `prepare-wechat` was exercised on a disposable project. A headless Chrome run also imported the full article into md.doocs.org: the preview rendered headings, tables, code blocks and all four local images with no browser errors. That run served absolute local image URLs; the relative-image upload flow and final WeChat publishing were not verified.
 

@@ -57,7 +57,7 @@ writing-workbench/
 1. 左侧打开 **Writing workbench**。
 2. **New project** 创建项目。默认阶段是 `brief`。
 3. 在项目页点 **Continue writing**。它会打开一个普通 DSH 会话，并把提示词填在输入框里；按发送后，由对话完成立项、研究、提纲和写稿。
-4. 项目页的 **Review** 或 **Prepare WeChat pack** 是同一机制的快捷入口：新建一个带对应意图的 DSH 会话，不改写项目文件。
+4. 有正文后，**Deliverables** 会在 `reviews/` 行后显示 **审稿循环**：`Review ⇄ Revise → Approve`。审稿和修订反复进行，直到你点 **Approve**；之后只要 `article.md` 再被修改（包括你主动要求的修订），之前的通过就会失效并回到待复审状态。正文存在时随时可以点 **Revise**（主动修订）；没有具体修改要求时，它会先列出最新审稿报告里的发现让你选择。循环按钮会打开带对应提示词的 DSH 会话；**Approve** 只在工作台界面操作，不暴露给模型工具。
 5. 规则候选显示在 **Evolution** 页。确认之前不生效；确认后可以在 **Rules** 里撤销。
 
 规则作用域：
@@ -68,15 +68,15 @@ writing-workbench/
 
 ## 已知边界
 
-- 项目页的三个按钮通过 `uiWorkspace.startSession(undefined, { prompt })` 打开新会话。它们不保存会话 id，也不把某个 DSH session 固定绑定到项目上。
+- 项目页的操作按钮通过 `uiWorkspace.startSession(undefined, { prompt })` 打开新会话。它们不保存会话 id，也不把某个 DSH session 固定绑定到项目上。
 - 归档是状态和界面保护：工具会拒绝在归档项目上写入，但普通文件工具仍可直接改归档目录里的文件。
 - 删除把目录移入 `.trash/`，界面不提供清空回收站；删除前先关掉该项目的写作会话，否则旧路径上的会话可能重新创建孤儿项目目录。
-- 三个入口的提示词都带上项目 id，由 skill 传给 `writing_workbench state`。它返回按项目收窄的视图：当前项目、共享规则、共享候选的规则文本，以及本项目自己的候选和历史。其他项目的描述、候选证据和历史不进入会话上下文。
+- 这些入口的提示词都带上项目 id，由 skill 传给 `writing_workbench state`。它返回按项目收窄的视图：当前项目、共享规则、共享候选的规则文本，以及本项目自己的候选和历史。其他项目的描述、候选证据和历史不进入会话上下文。
 - 新建项目只创建项目目录和状态。`BRIEF.md`、`OUTLINE.md`、`article.md` 等由写作会话生成；缺失就是阶段未到。
 - **Continue writing** 已验证到：打开新会话、预填正确提示词、发送后 `writing-workbench` skill 读取状态和工作台规则，生成 `BRIEF.md` 草案并停在确认点。另用一个临时样例验证了审稿流程：审稿写入报告、不改正文、提出 3 条候选；一条候选在 Evolution 中确认、在 Rules 中撤销。测试项目随后已移除。
 - 审稿后的规则候选依赖模型按 skill 调用 `writing_workbench` 提出；插件没有在审稿结束后自动强制它这么做。
 - 目前没有单独导入既有项目目录的界面；选定工作台目录后会读取其中的 `state.json` 和 `projects/`。
-- `root` 修改目前是插件 config，不是工作台界面上的设置项。
+- 审稿通过只能通过工作台的 **Approve** 按钮记录；模型工具不能通过审稿，改动正文会使已有的通过失效。
 - 只有中文和英文 UI；没有独立正文编辑器、评论线程或多人协作。
 - 微信排版仍由你人工在 md.doocs.org 完成。相对图片路径（例如 `figures/fig.png`）需要在排版前上传或通过本地 md-cli 解析，skill 会要求列出 `images.json`。`prepare-wechat` 已在临时样例上跑过。另用 headless Chrome 把完整文章导入 md.doocs.org：预览成功渲染标题、表格、代码块和 4 张本地图片，浏览器无报错；这轮使用了本地服务器提供的绝对图片 URL，未验证相对图片路径的实际上传流程和公众号后台最终发布。
 

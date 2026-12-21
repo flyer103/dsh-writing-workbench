@@ -31,12 +31,18 @@ Stages: `brief` → `research` → `outline` → `draft` → `review` → `revis
 - **research**: collect evidence, counterexamples and open questions in `sources/`. Be explicit about gaps. Do not treat a search result as proof.
 - **outline**: give section-level core judgments, evidence locations and figure plans. Write `OUTLINE.md` after the user picks or confirms a direction.
 - **draft**: write `article.md`, preferably one section per turn; continue on “继续写”. Keep the outline honest when the argument changes.
-- **review**: do not edit the article during review. Write a dated report under `reviews/` and return the most important findings. Use `article` / `project` scope where appropriate; wait for the user to select findings before revising.
-- **revise**: change only the sections or claims the user selected. Read the latest file first. Report what changed and any remaining issues.
+- **review**: do not edit the article during review. Write a dated report under `reviews/` and return the most important findings. Use `article` / `project` scope where appropriate; wait for the user to select findings before revising. Once a report exists, the project page's **Revise** action starts this follow-up.
+- **revise**: read the current article and, if present, the latest review report. Follow the user's specific revision request when they gave one (they can request a revision directly, with no review report); otherwise, if a report exists and they have not selected findings yet, list its findings and wait before editing. Change only the selected sections or claims. Report what changed and any remaining issues.
 - **wechat**: see the WeChat section below.
 - Use `writing_workbench` `set-stage` when the project genuinely enters a stage, and keep `nextAction` concrete.
 
 The user can jump straight to review or WeChat without completing earlier stages. Work from what is present.
+
+## Review loop
+
+- Review and revision form a loop: review → user selects findings (or requests their own revision) → revise → review again, until the user approves the reviewed article.
+- Approval is explicit and belongs to the user: only the workbench UI's **Approve** button records `approve-review`. The `writing_workbench` tool does not expose it; never claim an article passed or set an approved state yourself. Ask the user to review and approve in the workbench.
+- Any change to `article.md`, including direct edits or a user-requested revision outside a review round, invalidates a previous approval and makes the project need re-review. Do not rely on an old approval after editing the article.
 
 ## Archive and delete
 

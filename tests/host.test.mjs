@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, mkdir, writeFile, utimes } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { WorkbenchStore, defaultRoot } from '../lib/store.js'
@@ -230,7 +230,32 @@ test('saveRootSettings validates candidates and persists root through configEdit
   assert.deepEqual(cleared, { keep: 1 })
 })
 
-test('readJson rejects oversized and malformed bodies', async () => {
+test('approve-review is HTTP-only and approves the reviewed article', async (t) => {
+  const store = await fixture(t)
+  const created = await performAction(store, { action: 'create-project', title: 'Loop project' })
+  const projectId = created.project.id
+  const dir = store.projectDir(projectId)
+  const articlePath = path.join(dir, 'article.md')
+  await writeFile(articlePath, '# Article\n', 'utf8')
+  await utimes(articlePath, new Date('2026-12-21T10:00:00Z'), new Date('2026-12-21T10:00:00Z'))
+  const reviewsDir = path.join(dir, 'reviews')
+  await mkdir(reviewsDir, { recursive: true })
+  const reviewPath = path.join(reviewsDir, '2026-12-21-review.md')
+  await writeFile(reviewPath, '# Review\n', 'utf8')
+  await utimes(reviewPath, new Date('2026-12-21T11:00:00Z'), new Date('2026-12-21T11:00:00Z'))
+
+  const tool = buildTool(store)
+  assert.equal(tool.parameters.properties.action.enum.includes('approve-review'), false)
+  await assert.rejects(() => tool.execute({ action: 'approve-review', projectId }), (error) => error.code === 'unknown-action')
+
+  const reviewed = await performAction(store, { action: 'state', projectId })
+  assert.equal(reviewed.state.projects[0].review.status, 'awaiting-confirmation')
+  const approved = await performAction(store, { action: 'approve-review', projectId })
+  assert.equal(approved.state.projects[0].review.status, 'approved')
+  assert.equal(approved.state.history.at(-1).kind, 'review-approved')
+})
+
+test('readJson rejects oversized and malformed bodies', async (t) => {
   const { readJson } = await import('../lib/index.js').then((module) => module.__internals)
   const { Readable } = await import('node:stream')
   await assert.rejects(async () => readJson(Readable.from(['{"a":1}']), 2), (error) => error.code === 'payload-too-large')

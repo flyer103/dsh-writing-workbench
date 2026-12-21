@@ -121,7 +121,7 @@ test('prompt templates always name the skill and project', () => {
   const exportsObject = loadBundle()
   const promptFor = exportsObject.__internals.promptFor
   const project = { id: 'harness', title: 'Harness 的上下文压缩' }
-  for (const kind of ['continue', 'review', 'wechat']) {
+  for (const kind of ['continue', 'review', 'revise', 'wechat']) {
     const prompt = promptFor(kind, project)
     assert.match(prompt, /writing-workbench skill/)
     assert.match(prompt, /harness/)
@@ -130,6 +130,9 @@ test('prompt templates always name the skill and project', () => {
     assert.match(prompt, /projectId: "harness"/)
   }
   assert.match(promptFor('review', project), /先不改正文/)
+  assert.match(promptFor('revise', project), /最新审稿报告/)
+  assert.match(promptFor('revise', project), /具体修订要求/)
+  assert.match(promptFor('revise', project), /不要先改正文/)
   assert.match(promptFor('wechat', project), /publish\/wechat\//)
   assert.equal(exportsObject.__internals.formatDate('not a date'), '')
 })
