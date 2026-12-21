@@ -7,10 +7,20 @@ Tested target: DSH `0.3.0-rc.4`. This document describes what is implemented in 
 `root` comes from the plugin config; an empty/missing value uses:
 
 ```text
-~/git/src/github.com/flyer103/writing
+~/writing-workbench
 ```
 
 `~` and `~/…` expand to the current user's home. Other relative values resolve against the Host process working directory. The root is created lazily on the first mutation.
+
+### Legacy default adoption
+
+Earlier versions used `~/git/src/github.com/flyer103/writing`. When the plugin activates without an explicit `root`, `~/writing-workbench` does not exist, and the legacy directory has a `state.json`, `startupRoot()` moves the whole legacy directory to `~/writing-workbench` once, including `projects/` and `.trash/`. If the move fails, the plugin keeps using the legacy directory so the data stays visible. An explicit `root`, or an existing `~/writing-workbench`, disables adoption.
+
+### Changing the root from the workbench
+
+`POST /writing-workbench/api/settings` accepts `{ "root": "…" }`. A whitespace-only `root` clears the override and returns to the default. The resolved path must not be an existing non-directory, and an existing `state.json` must validate. When the resolved path equals the current root the call is a no-op.
+
+Otherwise the Host persists the complete plugin config with the new `root` through `configEditor.edit(ctx.fiber.entry, …)`, preserving other config fields. Saving an ordinary field restarts the plugin, so the Store reopens at the new root. Without a usable `configEditor` or plugin entry the call returns `config-unavailable`. The response is `{ "ok": true, "root": "<resolved>", "changed": boolean }`. Changing the folder only switches where the workbench reads; files in the previous folder are not moved. The UI reads `overview().root` and `overview().defaultRoot` to show the current and default folders. Picking a folder uses DSH's directory-picker backends: the browse backend through `uiWorkspace.listDirectory()` (an in-app folder browser), or the native OS chooser through `uiWorkspace.pickDirectory()` when the browse backend is unavailable. Both paths return absolute host paths; the client does not join path separators itself.
 
 `state.json` is the only structured state file:
 
@@ -86,13 +96,13 @@ Pending candidates live only in `candidates`. They do not affect writing until c
 
 ## HTTP routes
 
-Both routes are same-origin and require no extra client auth beyond the DSH web server's normal admission. Handlers return JSON and set `cache-control: no-store`.
+All routes are same-origin and require no extra client auth beyond the DSH web server's normal admission. Handlers return JSON and set `cache-control: no-store`.
 
 ### `GET /writing-workbench/api/state`
 
 Returns `{ "ok": true, "state": overview }`.
 
-`overview` has: `root`, `schema`, `revision`, `updatedAt`, `projects` (with `artifacts`), `rules`, `candidates`, `history` (last 80 entries).
+`overview` has: `root`, `defaultRoot`, `schema`, `revision`, `updatedAt`, `projects` (with `artifacts`), `rules`, `candidates`, `history` (last 80 entries).
 
 ### `POST /writing-workbench/api/action`
 
@@ -134,7 +144,7 @@ The full overview (no `projectId`, and `GET /writing-workbench/api/state`) remai
 - Deleting removes project-scoped rules and pending project-scoped candidates from the active arrays but appends one `project-deleted` event containing the removed records, the project snapshot and the trash relative path. Workbench-scoped rules, workbench-scoped candidates and earlier history are unchanged. No UI clears the trash; files stay there until the user removes them.
 - Directory move and state write cannot be one atomic transaction. The directory is moved first; if the atomic state write fails, the store attempts to move it back. A crash between the two leaves the state record archived and the files in `.trash/`. A session still writing to the old path can recreate an orphan `projects/<id>/` directory after deletion; docs tell the user to close active writing sessions before deleting.
 
-Errors use `{ "ok": false, "code": "<code>", "message": "…" }`. Current codes include `invalid-input`, `invalid-project-id`, `project-not-found`, `project-archived`, `project-not-archived`, `rule-not-found`, `candidate-not-found`, `duplicate-rule`, `duplicate-candidate`, `unknown-action`, `state-invalid`, `invalid-json`, `payload-too-large`. A non-GET/POST method returns 405.
+Errors use `{ "ok": false, "code": "<code>", "message": "…" }`. Current codes include `invalid-input`, `invalid-root`, `invalid-project-id`, `project-not-found`, `project-archived`, `project-not-archived`, `rule-not-found`, `candidate-not-found`, `duplicate-rule`, `duplicate-candidate`, `unknown-action`, `state-invalid`, `config-unavailable`, `invalid-json`, `payload-too-large`. A non-GET/POST method returns 405.
 
 No other route is registered.
 
@@ -181,7 +191,7 @@ The Client module (`lib/client.js`) loads through `window.__ModuleLoader__` with
 - `locale` namespace `writing-workbench`, dictionaries `zh` and `en`
 - `inject` = `['slots', 'locale']`
 
-The page reads `/writing-workbench/api/state` on mount and uses `/writing-workbench/api/action` for its buttons. The three project conversation actions inject `onStartSession(prompt)` through the slot's `inject` callback. Each prompt names the skill and project and tells the skill to pass the project id to `state`. It calls `ctx.get('uiWorkspace').startSession(undefined, { prompt })`; the UI itself does not write article files. The Projects page defaults to active projects and has a toggle that reveals archived projects. An active project page offers archive; an archived project page is read-only and offers restore plus a confirmed delete; deleting returns to the project list.
+The page reads `/writing-workbench/api/state` on mount and uses `/writing-workbench/api/action` for its buttons. Tabs are Projects, Rules, Evolution and Settings. The three project conversation actions inject `onStartSession(prompt)` through the slot's `inject` callback. Each prompt names the skill and project and tells the skill to pass the project id to `state`. It calls `ctx.get('uiWorkspace').startSession(undefined, { prompt })`; the UI itself does not write article files. The Projects page defaults to active projects and has a toggle that reveals archived projects. An active project page offers archive; an archived project page is read-only and offers restore plus a confirmed delete; deleting returns to the project list. The Settings tab has a Workspace section with the current folder in a path chip and a **Change folder…** button; it shows the default folder only when it differs. The dialog contains a folder path input, **Choose folder…**, **Use default**, Cancel and **Save folder**. **Choose folder…** opens the in-app folder browser when `uiWorkspace.listDirectory()` is available; otherwise it calls `uiWorkspace.pickDirectory()` for the native OS chooser (macOS, Windows, or desktop Linux with Zenity/KDialog; DSH falls back to the browse backend on remote, headless, or unsupported hosts). The browser lists subfolders with breadcrumbs and fills the path with **Use this folder**. Saving posts to `/writing-workbench/api/settings`, reloads state until the restarted plugin reports the requested root, closes on success, and shows a transient `Folder saved` notice.
 
 ## Verification boundary
 
@@ -191,6 +201,7 @@ The page reads `/writing-workbench/api/state` on mount and uses `/writing-workbe
 - Observed after pressing Send: the skill loaded, called `writing_workbench` state, read the pending candidate without confirming it, wrote a `BRIEF.md` draft, set the project next action, and stopped at the brief confirmation gate. The stage stayed `brief`.
 - Project-scoped state isolation and the project-id prompt text are covered by store, Host and Client unit tests. After restarting DSH `0.3.0-rc.4`, the installed Desktop app pre-filled **Continue writing** for a disposable project with `projectId: "prompt-check-ui"` and `只按返回的当前项目状态工作`; the prompt was not sent and the composer draft was cleared afterward.
 - Archive/unarchive, read-only guards, the trash move, tombstone id non-reuse, project-scoped cleanup and tool exclusion of `delete-project` are covered by store, Host, WeChat and Client unit tests. In the same restarted Desktop app, a disposable project was archived through the UI: Projects hid it behind `Show archived (1)`, its page showed the read-only banner with only Restore project / Delete project, Restore brought back the active actions, and Delete opened a confirmation dialog then returned to the list. On disk the folder moved to `.trash/smoke-archive-delete-ui-…`, the state held a `deletedAt` tombstone and a `project-deleted` event. The fixture, trash entry and state were restored afterward. Still unit-tested only: agent tool calls on an archived project through a live session, and recovery from a crash between the folder move and the state write.
+- Folder setting and legacy adoption were exercised in the installed Desktop app after recomposing the plugin: with no explicit root, the legacy default folder was moved once to `~/writing-workbench` with its state hash unchanged. The **Settings** tab showed the Workspace section with the folder path chip; **Change folder…** opened the dialog, which saved a temporary root through `configEditor`, closed, showed `Folder saved`, and displayed the new path. Opening the dialog again and clearing the field restored the default root with the existing project visible. The profile patch matched its pre-test backup and the saved state was unchanged. **Choose folder…** launched the native macOS chooser (`osascript` NSOpenPanel); no folder was selected in the automated check. Windows/Linux chooser behavior relies on DSH's directory-picker backends and was not run on those platforms, and the in-app folder browser (browse backend) was not exercised on this macOS host. Still unit-tested only: moving a legacy folder when the rename fails, a non-directory or invalid target path through the form, and the picker-unavailable error classifier.
 - Disposable-project verification: a sample article was reviewed through the Review button. The skill wrote a review report, did not change `article.md`, proposed three candidates, left the existing candidate untouched, and stopped for the user's selection. One candidate was confirmed through the Evolution UI (rule appeared in Rules), then revoked through the Rules UI. `prepare-wechat` was called on the same fixture and produced `article.md`, `meta.json`, `images.json` and `handoff.md`; the fixture directory was removed and the pre-test state file restored.
 - md.doocs.org check: the full article was imported in headless Chrome via File → Import → Markdown → Web URL from a local HTTP server. The preview rendered headings, tables, code blocks and four images (all `naturalWidth` > 0) with no console errors. This used absolute local image URLs; the relative-image upload flow and an actual published WeChat draft were not verified by this run. Screenshot: `docs/verification/md-doocs-import.png`.
 - Not yet verified: intended relative-image upload behavior in md.doocs.org and a real published WeChat draft; the user's own answers to the BRIEF confirmation questions.

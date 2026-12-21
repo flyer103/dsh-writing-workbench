@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { WorkbenchStore } from '../lib/store.js'
-import { apply, buildTool, performAction } from '../lib/index.js'
+import { WorkbenchStore, defaultRoot } from '../lib/store.js'
+import { apply, buildTool, performAction, saveRootSettings } from '../lib/index.js'
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-writing-workbench-host-'))
@@ -176,6 +176,60 @@ test('archive is tool-visible, delete is HTTP-only, and archived projects reject
   await assert.rejects(() => performAction(store, { action: 'unarchive-project', projectId }), (error) => error.code === 'project-not-found')
 })
 
+test('saveRootSettings validates candidates and persists root through configEditor', async (t) => {
+  const store = await fixture(t)
+  const calls = []
+  const ctx = {
+    get(name) {
+      if (name !== 'configEditor') return undefined
+      return {
+        async edit(entry, change) {
+          calls.push({ entry, next: change({ root: '/old', keep: 1 }, {}) })
+        },
+      }
+    },
+    fiber: { entry: { id: 'dsh-writing-workbench' } },
+  }
+  const nextRoot = path.join(store.root, 'next-root')
+
+  const saved = await saveRootSettings(store, ctx, { root: nextRoot })
+  assert.deepEqual(saved, { root: nextRoot, changed: true })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].entry.id, 'dsh-writing-workbench')
+  assert.deepEqual(calls[0].next, { root: nextRoot, keep: 1 })
+
+  const noop = await saveRootSettings(store, ctx, { root: store.root })
+  assert.deepEqual(noop, { root: store.root, changed: false })
+  assert.equal(calls.length, 1)
+
+  await assert.rejects(() => saveRootSettings(store, ctx, null), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => saveRootSettings(store, ctx, { root: 42 }), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => saveRootSettings(store, ctx, { root: 'a\0b' }), (error) => error.code === 'invalid-input')
+
+  const filePath = path.join(store.root, 'not-a-dir')
+  await writeFile(filePath, 'x', 'utf8')
+  await assert.rejects(() => saveRootSettings(store, ctx, { root: filePath }), (error) => error.code === 'invalid-root')
+
+  const badRoot = await mkdtemp(path.join(os.tmpdir(), 'dsh-writing-bad-root-'))
+  t.after(() => rm(badRoot, { recursive: true, force: true }))
+  await writeFile(path.join(badRoot, 'state.json'), '{bad', 'utf8')
+  await assert.rejects(() => saveRootSettings(store, ctx, { root: badRoot }), (error) => error.code === 'state-invalid')
+
+  const missing = { get() { return undefined }, fiber: { entry: {} } }
+  await assert.rejects(() => saveRootSettings(store, missing, { root: nextRoot }), (error) => error.code === 'config-unavailable')
+
+  let cleared
+  const clearCtx = {
+    get() {
+      return { async edit(entry, change) { cleared = change({ root: '/old', keep: 1 }, {}) } }
+    },
+    fiber: { entry: {} },
+  }
+  const reset = await saveRootSettings(store, clearCtx, { root: '   ' })
+  assert.deepEqual(reset, { root: defaultRoot(), changed: true })
+  assert.deepEqual(cleared, { keep: 1 })
+})
+
 test('readJson rejects oversized and malformed bodies', async () => {
   const { readJson } = await import('../lib/index.js').then((module) => module.__internals)
   const { Readable } = await import('node:stream')
@@ -183,6 +237,58 @@ test('readJson rejects oversized and malformed bodies', async () => {
   await assert.rejects(async () => readJson(Readable.from(['nope'])), (error) => error.code === 'invalid-json')
   const parsed = await readJson(Readable.from(['{"a":1}']))
   assert.deepEqual(parsed, { a: 1 })
+})
+
+test('the settings route persists the folder, rejects bad input, and is POST-only', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-writing-settings-route-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const routes = []
+  const edits = []
+  const ctx = {
+    logger: { warn() {}, info() {} },
+    effect(fn) {
+      const dispose = fn()
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+    get(name) {
+      if (name === 'webServer') return { register(route) { routes.push(route); return () => {} } }
+      if (name === 'configEditor') return { async edit(entry, change) { edits.push(change({}, {})) } }
+      return undefined
+    },
+    fiber: { entry: { id: 'dsh-writing-workbench' } },
+  }
+  apply(ctx, { root })
+  const route = routes.find((item) => item.path === '/writing-workbench/api/settings')
+  assert.ok(route)
+
+  async function invoke(method, payload) {
+    const { Readable } = await import('node:stream')
+    const req = Readable.from(payload === undefined ? [] : [Buffer.from(JSON.stringify(payload))])
+    req.method = method
+    let status
+    let body
+    const res = {
+      writeHead(code) { status = code },
+      end(text) { body = JSON.parse(text) },
+    }
+    await route.handler(req, res)
+    return { status, body }
+  }
+
+  const target = path.join(root, 'next-folder')
+  const ok = await invoke('POST', { root: target })
+  assert.equal(ok.status, 200)
+  assert.deepEqual(ok.body, { ok: true, root: target, changed: true })
+  assert.deepEqual(edits, [{ root: target }])
+
+  const bad = await invoke('POST', { root: 42 })
+  assert.equal(bad.status, 400)
+  assert.equal(bad.body.ok, false)
+  assert.equal(bad.body.code, 'invalid-input')
+
+  const wrongMethod = await invoke('GET')
+  assert.equal(wrongMethod.status, 405)
+  assert.equal(edits.length, 1)
 })
 
 
@@ -208,7 +314,7 @@ test('host apply registers routes, the skill, and the tool through optional serv
     },
   }
   apply(ctx, { root })
-  assert.deepEqual(routes.map((route) => route.path), ['/writing-workbench/api/state', '/writing-workbench/api/action'])
+  assert.deepEqual(routes.map((route) => route.path), ['/writing-workbench/api/state', '/writing-workbench/api/action', '/writing-workbench/api/settings'])
   assert.equal(skills.length, 1)
   assert.equal(skills[0].name, 'writing-workbench')
   assert.match(skills[0].content, /writing_workbench/)

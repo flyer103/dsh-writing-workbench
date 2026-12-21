@@ -32,13 +32,13 @@ dsh plugin --profile desktop add /absolute/path/to/dsh-writing-workbench
 默认根目录是：
 
 ```text
-~/git/src/github.com/flyer103/writing
+~/writing-workbench
 ```
 
-首次新建项目时会创建。可通过插件配置 `root` 改为绝对路径或 `~/…` 路径。
+首次新建项目时会创建。可以在工作台的「设置」页点「更改目录…」，也可以通过插件配置 `root` 指定另一个绝对路径或 `~/…` 路径。弹窗里的「选择目录…」使用 DSH 的目录选择能力：macOS、Windows 和安装了 Zenity/KDialog 的桌面 Linux 使用系统目录选择器；远程或无桌面环境使用应用内目录浏览器。也可以直接输入路径。更改目录只切换读取位置，原目录里的文件不会移动。没有显式配置 `root` 时，旧默认目录 `~/git/src/github.com/flyer103/writing` 里的现有数据会在升级后一次性迁到新默认目录。
 
 ```text
-writing/
+writing-workbench/
   state.json
   projects/
     <project-id>/
@@ -75,7 +75,7 @@ writing/
 - 新建项目只创建项目目录和状态。`BRIEF.md`、`OUTLINE.md`、`article.md` 等由写作会话生成；缺失就是阶段未到。
 - **Continue writing** 已验证到：打开新会话、预填正确提示词、发送后 `writing-workbench` skill 读取状态和工作台规则，生成 `BRIEF.md` 草案并停在确认点。另用一个临时样例验证了审稿流程：审稿写入报告、不改正文、提出 3 条候选；一条候选在 Evolution 中确认、在 Rules 中撤销。测试项目随后已移除。
 - 审稿后的规则候选依赖模型按 skill 调用 `writing_workbench` 提出；插件没有在审稿结束后自动强制它这么做。
-- 目前没有把既有项目目录导入/挂载到工作台的界面；项目位于工作台根目录下。
+- 目前没有单独导入既有项目目录的界面；选定工作台目录后会读取其中的 `state.json` 和 `projects/`。
 - `root` 修改目前是插件 config，不是工作台界面上的设置项。
 - 只有中文和英文 UI；没有独立正文编辑器、评论线程或多人协作。
 - 微信排版仍由你人工在 md.doocs.org 完成。相对图片路径（例如 `figures/fig.png`）需要在排版前上传或通过本地 md-cli 解析，skill 会要求列出 `images.json`。`prepare-wechat` 已在临时样例上跑过。另用 headless Chrome 把完整文章导入 md.doocs.org：预览成功渲染标题、表格、代码块和 4 张本地图片，浏览器无报错；这轮使用了本地服务器提供的绝对图片 URL，未验证相对图片路径的实际上传流程和公众号后台最终发布。

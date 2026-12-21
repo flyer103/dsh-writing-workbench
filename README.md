@@ -32,13 +32,13 @@ After installation a **Writing workbench** entry appears in the left sidebar.
 The default root is:
 
 ```text
-~/git/src/github.com/flyer103/writing
+~/writing-workbench
 ```
 
-It is created on the first project. Configure the plugin's `root` option to use another absolute or `~/…` path.
+It is created on the first project. Open the workbench **Settings** tab and use **Change folder…**, or set the plugin's `root` option, for another absolute or `~/…` path. The dialog's **Choose folder…** uses DSH's directory picker: the native OS chooser on macOS, Windows and desktop Linux with Zenity/KDialog, and an in-app folder browser on the browse backend (remote or headless hosts). You can also type the path directly. Changing the folder only switches where the workbench reads; files in the previous folder stay where they are. Existing data in the old default `~/git/src/github.com/flyer103/writing` is moved to the new default once when no explicit `root` is configured.
 
 ```text
-writing/
+writing-workbench/
   state.json
   projects/
     <project-id>/
@@ -75,8 +75,7 @@ Rule scope:
 - Creating a project only creates its folder and state. The writing session produces `BRIEF.md`, `OUTLINE.md`, `article.md` and the rest; a missing file means the stage has not been reached.
 - **Continue writing** has been verified through opening a new session, pre-filling the prompt, and sending it: the `writing-workbench` skill read the workbench state and rules, drafted `BRIEF.md`, and stopped at the confirmation gate. A disposable sample project also verified the review flow: the review wrote a report without changing the article, proposed three candidates, and one candidate was confirmed and revoked through the Evolution and Rules UI. The test project was then removed.
 - Rule candidates after a review depend on the model following the skill and calling `writing_workbench`. The plugin does not force a review turn to produce them.
-- There is no UI yet for importing or attaching an existing folder; projects live under the workbench root.
-- The `root` option is plugin config, not a setting in the workbench page.
+- There is no UI yet for importing an individual existing project folder; choosing a workbench folder reads its `state.json` and `projects/`.
 - Only Chinese and English UI are provided. There is no standalone article editor, comment threads or multi-user collaboration.
 - WeChat layout is still manual in md.doocs.org. Relative image paths (for example `figures/fig.png`) must be uploaded or served through a local md-cli before layout; the skill asks for an `images.json` inventory. `prepare-wechat` was exercised on a disposable project. A headless Chrome run also imported the full article into md.doocs.org: the preview rendered headings, tables, code blocks and all four local images with no browser errors. That run served absolute local image URLs; the relative-image upload flow and final WeChat publishing were not verified.
 

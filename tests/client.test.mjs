@@ -146,6 +146,54 @@ test('partitionProjects separates archived projects from active ones', () => {
   assert.deepEqual(partitionProjects(undefined), { active: [], archived: [] })
 })
 
+test('directory-picker capability errors are recognized by code or message', () => {
+  const exportsObject = loadBundle()
+  const isUnavailable = exportsObject.__internals.isDirectoryPickerUnavailable
+  assert.equal(isUnavailable({ code: 'directory-picker/unavailable' }), true)
+  assert.equal(isUnavailable(new Error('directoryPicker.list needs the browse capability; the composed picker serves "native"')), true)
+  assert.equal(isUnavailable(new Error('directory unreadable')), false)
+  assert.equal(isUnavailable(null), false)
+})
+
+test('client inject forwards directory picking and listing through uiWorkspace', async () => {
+  const exportsObject = loadBundle()
+  const calls = []
+  const workspace = {
+    startSession() {},
+    async pickDirectory() {
+      calls.push('pick')
+      return '/picked'
+    },
+    async listDirectory(target) {
+      calls.push(['list', target])
+      return { path: target || '/home', home: '/home', crumbs: [], entries: [], truncated: false }
+    },
+  }
+  const slots = []
+  const ctx = {
+    effect(fn) {
+      const dispose = fn()
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+    get(name) {
+      if (name === 'uiWorkspace') return workspace
+      return undefined
+    },
+    locale: localeStub(),
+    slots: {
+      inject(name, callback) { return callback() },
+      register(options, component) { slots.push({ options, component }); return () => {} },
+    },
+  }
+  exportsObject.apply(ctx)
+  const main = slots.find((entry) => entry.options.name === 'main')
+  const injected = main.options.inject()
+  assert.equal(await injected.pickDirectory(), '/picked')
+  const listing = await injected.listDirectory('/tmp')
+  assert.equal(listing.path, '/tmp')
+  assert.deepEqual(calls, ['pick', ['list', '/tmp']])
+})
+
 test('JSON response helper rejects malformed or unsuccessful responses', async () => {
   const exportsObject = loadBundle()
   const readJsonResponse = exportsObject.__internals.readJsonResponse

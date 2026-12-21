@@ -6,8 +6,11 @@ import path from 'node:path'
 import {
   WorkbenchError,
   WorkbenchStore,
+  defaultRoot,
   emptyWorkbenchState,
+  legacyDefaultRoot,
   resolveRoot,
+  startupRoot,
 } from '../lib/store.js'
 
 async function fixture(t) {
@@ -23,6 +26,7 @@ test('a fresh workbench has a usable empty state', async (t) => {
   assert.equal(state.revision, 0)
   assert.deepEqual(await store.overview(), {
     root: store.root,
+    defaultRoot: defaultRoot(),
     schema: 1,
     revision: 0,
     updatedAt: state.updatedAt,
@@ -439,5 +443,40 @@ test('resolveRoot expands the home shortcut and leaves explicit paths absolute',
   assert.equal(resolveRoot('~'), home)
   assert.equal(resolveRoot('~/writing-test'), path.join(home, 'writing-test'))
   assert.equal(resolveRoot('/tmp/ww-root'), '/tmp/ww-root')
-  assert.equal(resolveRoot(''), path.join(home, 'git', 'src', 'github.com', 'flyer103', 'writing'))
+  assert.equal(resolveRoot(''), path.join(home, 'writing-workbench'))
+})
+
+test('defaultRoot is portable and startupRoot adopts a legacy workbench once', async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'dsh-writing-home-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const target = path.join(home, 'writing-workbench')
+  const legacy = legacyDefaultRoot(home)
+  assert.equal(defaultRoot(home), target)
+  assert.equal(legacy, path.join(home, 'git', 'src', 'github.com', 'flyer103', 'writing'))
+  assert.equal(resolveRoot(undefined, home), target)
+  assert.equal(resolveRoot('~/custom', home), path.join(home, 'custom'))
+
+  assert.deepEqual(startupRoot(undefined, home), { root: target, source: 'default', migratedFrom: null })
+
+  await mkdir(path.join(legacy, 'projects', 'p1'), { recursive: true })
+  await mkdir(path.join(legacy, '.trash', 'old'), { recursive: true })
+  await writeFile(path.join(legacy, 'state.json'), JSON.stringify(emptyWorkbenchState()), 'utf8')
+  await writeFile(path.join(legacy, 'projects', 'p1', 'article.md'), 'keep\n', 'utf8')
+  await writeFile(path.join(legacy, '.trash', 'old', 'article.md'), 'trashed\n', 'utf8')
+
+  assert.deepEqual(startupRoot('~/explicit', home), { root: path.join(home, 'explicit'), source: 'config', migratedFrom: null })
+  await assert.rejects(() => stat(target), (error) => error.code === 'ENOENT')
+  assert.equal((await stat(path.join(legacy, 'state.json'))).isFile(), true)
+
+  const blocked = startupRoot(undefined, home, () => { throw new Error('rename failed') })
+  assert.deepEqual(blocked, { root: legacy, source: 'legacy', migratedFrom: null })
+  assert.equal((await stat(path.join(legacy, 'state.json'))).isFile(), true)
+
+  const adopted = startupRoot(undefined, home)
+  assert.deepEqual(adopted, { root: target, source: 'default', migratedFrom: legacy })
+  await assert.rejects(() => stat(legacy), (error) => error.code === 'ENOENT')
+  assert.equal(await readFile(path.join(target, 'projects', 'p1', 'article.md'), 'utf8'), 'keep\n')
+  assert.equal(await readFile(path.join(target, '.trash', 'old', 'article.md'), 'utf8'), 'trashed\n')
+
+  assert.deepEqual(startupRoot(undefined, home), { root: target, source: 'default', migratedFrom: null })
 })
