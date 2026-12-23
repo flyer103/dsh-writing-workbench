@@ -1,6 +1,6 @@
 {
   "id": "dsh-writing-workbench",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "main": "./lib/index.js",
   "description": "Writing workbench for DSH: an independent space for long-form technical articles, review, evolving rules, and a WeChat publication handoff.",
   "contributes": {
@@ -14,7 +14,7 @@
   },
   "license": "MIT",
   "testedWith": {
-    "dsh": "0.3.0-rc.4",
+    "dsh": "0.4.0-alpha.1",
     "note": "metadata only; DSH does not read this file and enforces nothing from it"
   },
   "homepage": "https://github.com/flyer103/dsh-writing-workbench"

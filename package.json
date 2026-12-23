@@ -1,6 +1,6 @@
 {
   "name": "@flyer103/dsh-writing-workbench",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "DSH writing workbench: an independent writing space for long-form technical articles, review, evolving rules, and a WeChat publication handoff.",
   "type": "module",
   "main": "lib/index.js",
@@ -39,7 +39,7 @@
     }
   },
   "engines": {
-    "dsh": "^0.3.0-rc.4",
+    "dsh": "^0.4.0-alpha.1",
     "node": ">=22"
   },
   "keywords": [

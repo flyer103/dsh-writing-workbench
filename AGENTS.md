@@ -34,7 +34,7 @@ The state file is an index. Article text and research notes stay in ordinary fil
 
 ## DSH coupling
 
-- Recorded test target: DSH `0.3.0-rc.4` (`engines.dsh: "^0.3.0-rc.4"`). Re-check the installed build's service and slot contracts before raising the range.
+- Recorded test target: DSH `0.4.0-alpha.1` (`engines.dsh: "^0.4.0-alpha.1"`). Re-check the installed build's service and slot contracts before raising the range.
 - Host services are optional lookups: `ctx.get('webServer')`, `ctx.get('skills')`, `ctx.get('tools')`. Do not make missing optional services throw at apply. The Host plugin only hard-depends on `webServer` to register its routes.
 - The sidebar/main registration follows the current `sidebar.panellist` + `main` pair. Use `ctx.effect` around `ctx.slots.inject`; `apply` is not a generator.
 - The conversation buttons use client `ctx.get('uiWorkspace').startSession(undefined, { prompt })`. They intentionally stay optional and do not create custom sessions or session events.
