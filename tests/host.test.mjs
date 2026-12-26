@@ -75,6 +75,7 @@ test('library actions are available to the workbench UI and safe subset is expos
   for (const action of ['save-source', 'save-material', 'link-materials', 'save-style-card', 'save-voice-sample', 'save-extraction-draft']) {
     assert.equal(tool.parameters.properties.action.enum.includes(action), true, action)
   }
+  assert.deepEqual(tool.parameters.properties.register.enum, ['conversational', 'reflective', 'explaining', 'argumentative', 'narrative', 'other'])
   for (const action of ['delete-source', 'delete-material', 'delete-link', 'delete-style-card', 'delete-voice-sample', 'pin-library-item', 'accept-extraction-draft', 'reject-extraction-draft']) {
     assert.equal(tool.parameters.properties.action.enum.includes(action), false, action)
     await assert.rejects(() => tool.execute({ action }), (error) => error.code === 'unknown-action')

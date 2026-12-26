@@ -658,12 +658,13 @@ test('style cards, voice samples and project pins enforce scope and clean up on 
   assert.equal(updatedCard.styleCard.sourceLocator, 'opening paragraph')
   const voice = await store.saveVoiceSample({
     title: 'My voice', excerpt: 'A voice sample paragraph.', note: 'Keep this rhythm.',
-    sourceTitle: 'My history', sourceUrl: 'https://example.test/my-history', sourceLocator: 'paragraph 4', projectId: first.id,
+    sourceTitle: 'My history', sourceUrl: 'https://example.test/my-history', sourceLocator: 'paragraph 4', register: 'conversational', projectId: first.id,
   })
   assert.match(voice.voiceSample.id, /^voice-/)
   assert.equal(voice.voiceSample.sourceTitle, 'My history')
   assert.equal(voice.voiceSample.sourceUrl, 'https://example.test/my-history')
   assert.equal(voice.voiceSample.sourceLocator, 'paragraph 4')
+  assert.equal(voice.voiceSample.register, 'conversational')
   await assert.rejects(
     () => store.saveVoiceSample({ title: 'No excerpt' }),
     (error) => error.code === 'invalid-input',
@@ -852,8 +853,10 @@ test('AI extraction drafts stay out of the library and accept with dependency re
     sourceTitle: 'My history notes',
     sourceUrl: 'https://example.test/my-history',
     sourceLocator: 'paragraph 12',
+    register: 'conversational',
     tags: ['voice'],
   })).extractionDraft
+  assert.equal(voiceDraft.payload.register, 'conversational')
 
   const before = await store.read()
   assert.deepEqual(before.library, emptyWorkbenchState().library)
@@ -968,6 +971,7 @@ test('AI extraction drafts stay out of the library and accept with dependency re
   assert.equal(acceptedVoice.record.sourceTitle, 'My history notes')
   assert.equal(acceptedVoice.record.sourceUrl, 'https://example.test/my-history')
   assert.equal(acceptedVoice.record.sourceLocator, 'paragraph 12')
+  assert.equal(acceptedVoice.record.register, 'conversational')
   assert.equal(acceptedVoice.record.projectIds.includes(projectA.id), true)
   const afterStyles = await store.read()
   assert.equal(afterStyles.library.styleCards.length, 1)
@@ -1026,7 +1030,7 @@ test('workbench-level extraction drafts are isolated from projects and accept un
     recordType: 'styleCard', title: 'Global style', excerpt: 'An exact global excerpt.', sourceTitle: 'History doc', sourceLocator: 'paragraph 1', annotation: 'Before edit.',
   })).extractionDraft
   const voiceDraft = (await store.saveExtractionDraft({
-    recordType: 'voiceSample', title: 'Global voice', excerpt: 'My own voice excerpt.', sourceTitle: 'History doc', sourceLocator: 'paragraph 2',
+    recordType: 'voiceSample', title: 'Global voice', excerpt: 'My own voice excerpt.', sourceTitle: 'History doc', sourceLocator: 'paragraph 2', register: 'reflective',
   })).extractionDraft
   assert.equal(linkDraft.projectId, null)
   const scopedBefore = await store.overview(project.id)
@@ -1067,6 +1071,7 @@ test('workbench-level extraction drafts are isolated from projects and accept un
   assert.equal(acceptedStyle.record.annotation, 'After edit.')
   const acceptedVoice = await store.acceptExtractionDraft({ draftId: voiceDraft.id })
   assert.deepEqual(acceptedVoice.record.projectIds, [])
+  assert.equal(acceptedVoice.record.register, 'reflective')
   const after = await store.overview()
   assert.equal(after.extractionDrafts.length, 0)
   assert.equal(after.library.sources.find((source) => source.id === acceptedLink.created[0].record.id).projectIds.length, 0)
@@ -1109,6 +1114,26 @@ test('extraction drafts respect archive, project cleanup and legacy state', asyn
   assert.deepEqual(afterDelete.extractionDrafts.map((draft) => draft.id).sort(), [secondDraft.id, secondDraftTwo.id].sort())
   assert.equal(afterDelete.extractionDrafts.some((draft) => draft.projectId === first.id), false)
   assert.equal((await store.overview()).library.sources.length, 0)
+})
+
+test('voice registers default to other, validate updates and normalize legacy samples', async (t) => {
+  const store = await fixture(t)
+  const plain = (await store.saveVoiceSample({ title: 'Plain voice', excerpt: 'A plain voice excerpt.' })).voiceSample
+  assert.equal(plain.register, 'other')
+  const contextual = (await store.saveVoiceSample({ title: 'Explaining voice', excerpt: 'An explaining voice excerpt.', register: 'explaining' })).voiceSample
+  assert.equal(contextual.register, 'explaining')
+  const updated = await store.saveVoiceSample({ id: contextual.id, register: 'argumentative' })
+  assert.equal(updated.voiceSample.register, 'argumentative')
+  assert.equal(updated.voiceSample.title, 'Explaining voice')
+  await assert.rejects(
+    () => store.saveVoiceSample({ title: 'Bad register', excerpt: 'x', register: 'technical' }),
+    (error) => error.code === 'invalid-input',
+  )
+  const raw = JSON.parse(await readFile(store.stateFile, 'utf8'))
+  for (const sample of raw.library.voiceSamples) delete sample.register
+  await writeFile(store.stateFile, JSON.stringify(raw), 'utf8')
+  const legacy = await store.read()
+  assert.deepEqual(legacy.library.voiceSamples.map((sample) => sample.register), ['other', 'other'])
 })
 
 test('old state files without a library remain readable and normalize on read', async (t) => {

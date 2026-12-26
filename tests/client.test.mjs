@@ -150,6 +150,7 @@ test('prompt templates always name the skill and project', () => {
   assert.match(styleExtraction, /styleCard/)
   assert.match(styleExtraction, /sourceLocator/)
   assert.match(styleExtraction, /逐字/)
+  assert.match(styleExtraction, /register：conversational/)
   assert.match(styleExtraction, /外部作者.*不能生成 voiceSample/)
   const libraryExtraction = promptFor('extract-library', project)
   assert.match(libraryExtraction, /recordType: "source"/)
@@ -170,6 +171,7 @@ test('prompt templates always name the skill and project', () => {
   assert.match(globalStyle, /workbench-level|工作台级/)
   assert.match(globalStyle, /不 pin 任何项目/)
   assert.match(globalStyle, /voiceSample/)
+  assert.match(globalStyle, /register：conversational/)
   assert.match(globalStyle, /外部作者.*不能生成 voiceSample/)
   const globalLibrary = promptFor('extract-library-global', project)
   assert.match(globalLibrary, /sourceDraftId/)
@@ -225,6 +227,41 @@ test('library filters combine search, form, status and project scope', () => {
   assert.deepEqual(filterStyleCards(cards, { dimension: 'sentence' }).map((item) => item.id), ['s2'])
   assert.deepEqual(filterStyleCards(cards, { projectId: 'p1' }).map((item) => item.id), ['s1'])
   assert.deepEqual(filterStyleCards(cards, { search: 'discovery' }).map((item) => item.id), ['s1'])
+})
+
+test('style cards group by dimension in stable order and map unknown dimensions to other', () => {
+  const groupStyleCardsByDimension = loadBundle().__internals.groupStyleCardsByDimension
+  const cards = [
+    { id: 's1', dimension: 'structure' },
+    { id: 's2', dimension: 'evidence' },
+    { id: 's3', dimension: 'structure' },
+    { id: 's4', dimension: 'unknown-dimension' },
+    { id: 's5' },
+    { id: 's6', dimension: 'other' },
+  ]
+  const groups = groupStyleCardsByDimension(cards)
+  assert.deepEqual(groups.map((group) => group.dimension), ['structure', 'evidence', 'other'])
+  assert.deepEqual(groups.map((group) => group.cards.map((card) => card.id)), [['s1', 's3'], ['s2'], ['s4', 's5', 's6']])
+  assert.deepEqual(groups.map((group) => group.cards.length), [2, 1, 3])
+  assert.deepEqual(groupStyleCardsByDimension([]), [])
+  assert.deepEqual(groupStyleCardsByDimension([null, undefined, 'bad']), [])
+})
+
+test('voice samples group by register in stable order and map missing/unknown registers to other', () => {
+  const groupVoiceSamplesByRegister = loadBundle().__internals.groupVoiceSamplesByRegister
+  const samples = [
+    { id: 'v1', register: 'explaining' },
+    { id: 'v2', register: 'conversational' },
+    { id: 'v3', register: 'reflective' },
+    { id: 'v4', register: 'unknown-register' },
+    { id: 'v5' },
+    { id: 'v6', register: 'other' },
+  ]
+  const groups = groupVoiceSamplesByRegister(samples)
+  assert.deepEqual(groups.map((group) => group.register), ['conversational', 'reflective', 'explaining', 'other'])
+  assert.deepEqual(groups.map((group) => group.samples.map((sample) => sample.id)), [['v2'], ['v3'], ['v1'], ['v4', 'v5', 'v6']])
+  assert.deepEqual(groupVoiceSamplesByRegister([]), [])
+  assert.deepEqual(groupVoiceSamplesByRegister([null, 'bad']), [])
 })
 
 test('project sources combine direct pins with pinned material references', () => {
