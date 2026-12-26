@@ -191,6 +191,15 @@ test('partitionProjects separates archived projects from active ones', () => {
   assert.deepEqual(partitionProjects(undefined), { active: [], archived: [] })
 })
 
+test('concept-map selection toggles off when the selected item is chosen again', () => {
+  const toggleSelectedId = loadBundle().__internals.toggleSelectedId
+  assert.equal(toggleSelectedId(null, 'material-1'), 'material-1')
+  assert.equal(toggleSelectedId('material-1', 'material-1'), null)
+  assert.equal(toggleSelectedId('material-1', 'material-2'), 'material-2')
+  assert.equal(toggleSelectedId('material-1', null), null)
+  assert.equal(toggleSelectedId('material-1', ''), null)
+})
+
 test('library filters combine search, form, status and project scope', () => {
   const exportsObject = loadBundle()
   const filterMaterials = exportsObject.__internals.filterMaterials
