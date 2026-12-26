@@ -35,6 +35,7 @@ test('a fresh workbench has a usable empty state', async (t) => {
     candidates: [],
     history: [],
     library: { sources: [], materials: [], links: [], styleCards: [], voiceSamples: [] },
+    extractionDrafts: [],
   })
 })
 
@@ -638,6 +639,7 @@ test('style cards, voice samples and project pins enforce scope and clean up on 
     excerpt: 'An essay does not begin with a statement.',
     sourceTitle: 'The Age of the Essay',
     sourceUrl: 'https://example.test/essay',
+    sourceLocator: 'opening paragraph',
     annotation: 'The question creates forward motion.',
     move: 'Open with the question that the piece will answer.',
     avoid: 'A rhetorical question with no real answer.',
@@ -649,13 +651,19 @@ test('style cards, voice samples and project pins enforce scope and clean up on 
   })
   assert.match(card.styleCard.id, /^style-/)
   assert.equal(card.styleCard.beforeText, 'This article is about essays.')
+  assert.equal(card.styleCard.sourceLocator, 'opening paragraph')
   const updatedCard = await store.saveStyleCard({ id: card.styleCard.id, annotation: 'An updated annotation.' })
   assert.equal(updatedCard.styleCard.annotation, 'An updated annotation.')
   assert.equal(updatedCard.styleCard.excerpt, card.styleCard.excerpt)
+  assert.equal(updatedCard.styleCard.sourceLocator, 'opening paragraph')
   const voice = await store.saveVoiceSample({
-    title: 'My voice', excerpt: 'A voice sample paragraph.', note: 'Keep this rhythm.', projectId: first.id,
+    title: 'My voice', excerpt: 'A voice sample paragraph.', note: 'Keep this rhythm.',
+    sourceTitle: 'My history', sourceUrl: 'https://example.test/my-history', sourceLocator: 'paragraph 4', projectId: first.id,
   })
   assert.match(voice.voiceSample.id, /^voice-/)
+  assert.equal(voice.voiceSample.sourceTitle, 'My history')
+  assert.equal(voice.voiceSample.sourceUrl, 'https://example.test/my-history')
+  assert.equal(voice.voiceSample.sourceLocator, 'paragraph 4')
   await assert.rejects(
     () => store.saveVoiceSample({ title: 'No excerpt' }),
     (error) => error.code === 'invalid-input',
@@ -771,6 +779,338 @@ test('sources pin directly, combine with pinned material references and clean up
   assert.equal(JSON.stringify(afterDelete).includes('REFERENCED-SOURCE-BODY'), true)
 })
 
+test('AI extraction drafts stay out of the library and accept with dependency rewrites', async (t) => {
+  const store = await fixture(t)
+  const projectA = (await store.createProject({ title: 'Draft project A' })).project
+  const projectB = (await store.createProject({ title: 'Draft project B' })).project
+  const sourceDraft = (await store.saveExtractionDraft({
+    projectId: projectA.id,
+    recordType: 'source',
+    title: 'Extracted research source',
+    author: 'Researcher',
+    url: 'https://example.test/research',
+    kind: 'paper',
+    note: 'Proposed source metadata.',
+  })).extractionDraft
+  assert.match(sourceDraft.id, /^draft-/)
+  assert.equal(sourceDraft.projectId, projectA.id)
+  const materialDraftOne = (await store.saveExtractionDraft({
+    projectId: projectA.id,
+    recordType: 'material',
+    title: 'Extracted claim',
+    form: 'idea',
+    body: 'A claim extracted from the document.',
+    sourceDraftId: sourceDraft.id,
+    locator: 'section 2, paragraph 1',
+    note: 'Claim note.',
+    confidence: 'verified',
+    status: 'used',
+    tags: ['extracted', 'claim'],
+  })).extractionDraft
+  assert.equal(materialDraftOne.payload.confidence, 'unverified')
+  assert.equal(materialDraftOne.payload.status, 'inbox')
+  assert.equal(materialDraftOne.payload.sourceDraftId, sourceDraft.id)
+  const materialDraftTwo = (await store.saveExtractionDraft({
+    projectId: projectA.id,
+    recordType: 'material',
+    title: 'Extracted data point',
+    form: 'data',
+    body: 'A measured value from the same document.',
+    sourceDraftId: sourceDraft.id,
+    locator: 'section 4, table 1',
+    tags: ['extracted'],
+  })).extractionDraft
+  const linkDraft = (await store.saveExtractionDraft({
+    projectId: projectA.id,
+    recordType: 'link',
+    fromDraftId: materialDraftOne.id,
+    toDraftId: materialDraftTwo.id,
+    linkKind: 'qualifies',
+    note: 'The claim is bounded by the data.',
+  })).extractionDraft
+  const styleDraft = (await store.saveExtractionDraft({
+    projectId: projectA.id,
+    recordType: 'styleCard',
+    title: 'Question-led opening',
+    dimension: 'structure',
+    context: 'A long technical argument.',
+    effect: 'The reader knows what question is being answered.',
+    excerpt: 'Does the tool reduce the work, or move it elsewhere?',
+    sourceTitle: 'My historical essay',
+    sourceUrl: 'https://example.test/my-essay',
+    sourceLocator: 'opening paragraph',
+    annotation: 'The question sets up a concrete comparison.',
+    move: 'Open with the question the article answers.',
+    tags: ['opening'],
+  })).extractionDraft
+  const voiceDraft = (await store.saveExtractionDraft({
+    projectId: projectA.id,
+    recordType: 'voiceSample',
+    title: 'My measured voice',
+    excerpt: 'I checked the result twice before I trusted the second number.',
+    note: 'First-person evidence, short sentences.',
+    sourceTitle: 'My history notes',
+    sourceUrl: 'https://example.test/my-history',
+    sourceLocator: 'paragraph 12',
+    tags: ['voice'],
+  })).extractionDraft
+
+  const before = await store.read()
+  assert.deepEqual(before.library, emptyWorkbenchState().library)
+  assert.equal(before.extractionDrafts.length, 6)
+  const scopedA = await store.overview(projectA.id)
+  assert.equal(scopedA.extractionDrafts.length, 6)
+  assert.equal(scopedA.library.sources.length + scopedA.library.materials.length + scopedA.library.links.length, 0)
+  assert.equal(scopedA.library.styleCards.length + scopedA.library.voiceSamples.length, 0)
+  assert.deepEqual((await store.overview(projectB.id)).extractionDrafts, [])
+  assert.equal((await store.overview()).extractionDrafts.length, 6)
+
+  const editedStyle = await store.saveExtractionDraft({
+    projectId: projectA.id,
+    draftId: styleDraft.id,
+    annotation: 'Edited draft annotation.',
+    tags: ['opening', 'edited'],
+  })
+  assert.equal(editedStyle.extractionDraft.recordType, 'styleCard')
+  assert.equal(editedStyle.extractionDraft.payload.annotation, 'Edited draft annotation.')
+  assert.equal(editedStyle.extractionDraft.payload.title, styleDraft.payload.title)
+  assert.deepEqual(editedStyle.extractionDraft.payload.tags, ['opening', 'edited'])
+  await assert.rejects(
+    () => store.saveExtractionDraft({ projectId: projectB.id, draftId: styleDraft.id, note: 'cross-project edit' }),
+    (error) => error.code === 'draft-not-found',
+  )
+  await assert.rejects(
+    () => store.acceptExtractionDraft({ draftId: styleDraft.id, projectId: projectB.id }),
+    (error) => error.code === 'draft-not-found',
+  )
+
+  const foreignSource = (await store.saveSource({ title: 'Foreign source', kind: 'article', projectId: projectB.id })).source
+  const foreignMaterial = (await store.saveMaterial({ title: 'Foreign material', body: 'B only', projectId: projectB.id })).material
+  await assert.rejects(
+    () => store.saveExtractionDraft({
+      projectId: projectA.id, recordType: 'material', title: 'Foreign evidence', body: 'x', locator: 'p. 1', sourceId: foreignSource.id,
+    }),
+    (error) => error.code === 'source-not-found',
+  )
+  await assert.rejects(
+    () => store.saveExtractionDraft({
+      projectId: projectA.id, recordType: 'link', fromDraftId: materialDraftOne.id, toMaterialId: foreignMaterial.id, linkKind: 'supports',
+    }),
+    (error) => error.code === 'material-not-found',
+  )
+  const foreignDraftSource = (await store.saveExtractionDraft({ projectId: projectB.id, recordType: 'source', title: 'Foreign draft source' })).extractionDraft
+  await assert.rejects(
+    () => store.saveExtractionDraft({
+      projectId: projectA.id, recordType: 'material', title: 'Foreign draft evidence', body: 'x', locator: 'p. 1', sourceDraftId: foreignDraftSource.id,
+    }),
+    (error) => error.code === 'draft-not-found',
+  )
+  const foreignDraftMaterial = (await store.saveExtractionDraft({
+    projectId: projectB.id, recordType: 'material', title: 'Foreign draft material', body: 'x', locator: 'p. 1', sourceDraftId: foreignDraftSource.id,
+  })).extractionDraft
+  await assert.rejects(
+    () => store.saveExtractionDraft({
+      projectId: projectA.id, recordType: 'link', fromDraftId: foreignDraftMaterial.id, toDraftId: materialDraftOne.id, linkKind: 'related',
+    }),
+    (error) => error.code === 'draft-not-found',
+  )
+  await store.rejectExtractionDraft({ draftId: foreignDraftSource.id })
+
+  const sharedSource = (await store.saveSource({ title: 'Temporarily pinned source', projectId: projectA.id })).source
+  const pendingUnpinnedMaterial = (await store.saveExtractionDraft({
+    projectId: projectA.id, recordType: 'material', title: 'Pending after unpin', body: 'Pending body.', locator: 'p. 9', sourceId: sharedSource.id,
+  })).extractionDraft
+  await store.pinLibraryItem({ kind: 'source', id: sharedSource.id, projectId: projectA.id, pinned: false })
+  await assert.rejects(
+    () => store.acceptExtractionDraft({ draftId: pendingUnpinnedMaterial.id }),
+    (error) => error.code === 'source-not-found',
+  )
+  assert.equal((await store.read()).extractionDrafts.some((draft) => draft.id === pendingUnpinnedMaterial.id), true)
+  await store.rejectExtractionDraft({ draftId: pendingUnpinnedMaterial.id })
+  await store.deleteSource({ id: sharedSource.id })
+
+  const acceptedLink = await store.acceptExtractionDraft({ draftId: linkDraft.id })
+  assert.equal(acceptedLink.recordType, 'link')
+  assert.deepEqual(acceptedLink.created.map((entry) => entry.recordType), ['source', 'material', 'material', 'link'])
+  const createdSource = acceptedLink.created[0].record
+  const createdMaterialOne = acceptedLink.created[1].record
+  const createdMaterialTwo = acceptedLink.created[2].record
+  assert.equal(createdSource.projectIds.includes(projectA.id), true)
+  assert.equal(createdMaterialOne.sourceId, createdSource.id)
+  assert.equal(createdMaterialTwo.sourceId, createdSource.id)
+  assert.equal(createdMaterialOne.status, 'inbox')
+  assert.equal(createdMaterialOne.confidence, 'unverified')
+  assert.equal(createdMaterialOne.locator, 'section 2, paragraph 1')
+  assert.equal(acceptedLink.record.fromMaterialId, createdMaterialOne.id)
+  assert.equal(acceptedLink.record.toMaterialId, createdMaterialTwo.id)
+  assert.equal(acceptedLink.record.kind, 'qualifies')
+  const afterLink = await store.read()
+  assert.equal(afterLink.library.sources.length, 2)
+  assert.equal(afterLink.library.materials.length, 3)
+  assert.equal(afterLink.library.links.length, 1)
+  assert.equal(afterLink.library.sources.find((source) => source.id === createdSource.id).projectIds.includes(projectA.id), true)
+  assert.equal(afterLink.library.links.length, 1)
+  assert.deepEqual(afterLink.extractionDrafts.map((draft) => draft.recordType).sort(), ['styleCard', 'voiceSample'])
+  assert.equal(afterLink.library.styleCards.length, 0)
+  assert.equal(afterLink.library.voiceSamples.length, 0)
+  await assert.rejects(
+    () => store.acceptExtractionDraft({ draftId: linkDraft.id }),
+    (error) => error.code === 'draft-not-found',
+  )
+
+  const acceptedStyle = await store.acceptExtractionDraft({ draftId: styleDraft.id })
+  assert.equal(acceptedStyle.recordType, 'styleCard')
+  assert.equal(acceptedStyle.record.sourceLocator, 'opening paragraph')
+  assert.equal(acceptedStyle.record.annotation, 'Edited draft annotation.')
+  assert.equal(acceptedStyle.record.projectIds.includes(projectA.id), true)
+  const acceptedVoice = await store.acceptExtractionDraft({ draftId: voiceDraft.id })
+  assert.equal(acceptedVoice.recordType, 'voiceSample')
+  assert.equal(acceptedVoice.record.sourceTitle, 'My history notes')
+  assert.equal(acceptedVoice.record.sourceUrl, 'https://example.test/my-history')
+  assert.equal(acceptedVoice.record.sourceLocator, 'paragraph 12')
+  assert.equal(acceptedVoice.record.projectIds.includes(projectA.id), true)
+  const afterStyles = await store.read()
+  assert.equal(afterStyles.library.styleCards.length, 1)
+  assert.equal(afterStyles.library.voiceSamples.length, 1)
+  assert.equal(afterStyles.extractionDrafts.length, 0)
+
+  const rejectSource = (await store.saveExtractionDraft({ projectId: projectA.id, recordType: 'source', title: 'Rejected source' })).extractionDraft
+  const rejectMaterial = (await store.saveExtractionDraft({
+    projectId: projectA.id, recordType: 'material', title: 'Rejected material', body: 'Rejected body.', sourceDraftId: rejectSource.id, locator: 'p. 76',
+  })).extractionDraft
+  const rejectLink = (await store.saveExtractionDraft({
+    projectId: projectA.id, recordType: 'link', fromDraftId: rejectMaterial.id, toMaterialId: createdMaterialOne.id, linkKind: 'contradicts',
+  })).extractionDraft
+  const rejectStyle = (await store.saveExtractionDraft({
+    projectId: projectA.id, recordType: 'styleCard', title: 'Rejected style', excerpt: 'A style excerpt.', sourceTitle: 'History', sourceLocator: 'section 1',
+  })).extractionDraft
+  const rejected = await store.rejectExtractionDraft({ draftId: rejectSource.id })
+  assert.deepEqual(rejected.rejectedDrafts.map((draft) => draft.id).sort(), [rejectSource.id, rejectMaterial.id, rejectLink.id].sort())
+  const afterReject = await store.read()
+  assert.deepEqual(afterReject.extractionDrafts.map((draft) => draft.id), [rejectStyle.id])
+  assert.equal(afterReject.library.sources.some((source) => source.title === 'Rejected source'), false)
+  assert.equal(afterReject.library.materials.some((material) => material.title === 'Rejected material'), false)
+  assert.equal(afterReject.library.links.length, 1)
+  const rejectedStyle = await store.rejectExtractionDraft({ draftId: rejectStyle.id })
+  assert.equal(rejectedStyle.rejectedDrafts.length, 1)
+  assert.equal((await store.read()).extractionDrafts.length, 0)
+
+  const danglingSourceDraft = (await store.saveExtractionDraft({
+    projectId: projectA.id, recordType: 'material', title: 'Draft on deleted source', body: 'Body.', locator: 'p. 10', sourceId: createdSource.id,
+  })).extractionDraft
+  const deletedSource = await store.deleteSource({ id: createdSource.id })
+  assert.deepEqual(deletedSource.removedDraftIds, [danglingSourceDraft.id])
+  const danglingLinkDraft = (await store.saveExtractionDraft({
+    projectId: projectA.id, recordType: 'link', fromMaterialId: createdMaterialOne.id, toMaterialId: createdMaterialTwo.id, linkKind: 'related',
+  })).extractionDraft
+  const deletedMaterial = await store.deleteMaterial({ id: createdMaterialOne.id })
+  assert.deepEqual(deletedMaterial.removedDraftIds, [danglingLinkDraft.id])
+  assert.equal((await store.read()).extractionDrafts.length, 0)
+})
+
+test('workbench-level extraction drafts are isolated from projects and accept unpinned', async (t) => {
+  const store = await fixture(t)
+  const project = (await store.createProject({ title: 'Unrelated project' })).project
+  const sourceDraft = (await store.saveExtractionDraft({ recordType: 'source', title: 'Global source', kind: 'article' })).extractionDraft
+  assert.equal(sourceDraft.projectId, null)
+  const materialDraftOne = (await store.saveExtractionDraft({
+    recordType: 'material', title: 'Global claim', form: 'idea', body: 'Global claim body.', sourceDraftId: sourceDraft.id, locator: 'section 1',
+  })).extractionDraft
+  const materialDraftTwo = (await store.saveExtractionDraft({
+    recordType: 'material', title: 'Global data', form: 'data', body: 'Global data body.', sourceDraftId: sourceDraft.id, locator: 'section 2',
+  })).extractionDraft
+  const linkDraft = (await store.saveExtractionDraft({
+    recordType: 'link', fromDraftId: materialDraftOne.id, toDraftId: materialDraftTwo.id, linkKind: 'supports',
+  })).extractionDraft
+  const styleDraft = (await store.saveExtractionDraft({
+    recordType: 'styleCard', title: 'Global style', excerpt: 'An exact global excerpt.', sourceTitle: 'History doc', sourceLocator: 'paragraph 1', annotation: 'Before edit.',
+  })).extractionDraft
+  const voiceDraft = (await store.saveExtractionDraft({
+    recordType: 'voiceSample', title: 'Global voice', excerpt: 'My own voice excerpt.', sourceTitle: 'History doc', sourceLocator: 'paragraph 2',
+  })).extractionDraft
+  assert.equal(linkDraft.projectId, null)
+  const scopedBefore = await store.overview(project.id)
+  assert.deepEqual(scopedBefore.extractionDrafts, [])
+  assert.equal(scopedBefore.library.sources.length + scopedBefore.library.materials.length + scopedBefore.library.links.length, 0)
+  assert.equal((await store.overview()).extractionDrafts.length, 6)
+
+  const edited = await store.saveExtractionDraft({ draftId: styleDraft.id, annotation: 'After edit.' })
+  assert.equal(edited.extractionDraft.projectId, null)
+  assert.equal(edited.extractionDraft.payload.annotation, 'After edit.')
+  await assert.rejects(
+    () => store.saveExtractionDraft({ projectId: project.id, draftId: styleDraft.id, annotation: 'cross-scope edit' }),
+    (error) => error.code === 'draft-not-found',
+  )
+  await assert.rejects(
+    () => store.acceptExtractionDraft({ draftId: styleDraft.id, projectId: project.id }),
+    (error) => error.code === 'draft-not-found',
+  )
+  const projectSource = (await store.saveSource({ title: 'Project pinned source', projectId: project.id })).source
+  const projectMaterial = (await store.saveMaterial({ title: 'Project pinned material', projectId: project.id })).material
+  await assert.rejects(
+    () => store.saveExtractionDraft({ recordType: 'material', title: 'Bad global material', body: 'x', locator: 'p. 1', sourceId: projectSource.id }),
+    (error) => error.code === 'source-not-found',
+  )
+  await assert.rejects(
+    () => store.saveExtractionDraft({ recordType: 'link', fromDraftId: materialDraftOne.id, toMaterialId: projectMaterial.id, linkKind: 'related' }),
+    (error) => error.code === 'material-not-found',
+  )
+
+  const acceptedLink = await store.acceptExtractionDraft({ draftId: linkDraft.id })
+  assert.deepEqual(acceptedLink.created.map((entry) => entry.recordType), ['source', 'material', 'material', 'link'])
+  assert.deepEqual(acceptedLink.created[0].record.projectIds, [])
+  assert.deepEqual(acceptedLink.created[1].record.projectIds, [])
+  assert.deepEqual(acceptedLink.created[2].record.projectIds, [])
+  const acceptedStyle = await store.acceptExtractionDraft({ draftId: styleDraft.id })
+  assert.equal(acceptedStyle.recordType, 'styleCard')
+  assert.deepEqual(acceptedStyle.record.projectIds, [])
+  assert.equal(acceptedStyle.record.annotation, 'After edit.')
+  const acceptedVoice = await store.acceptExtractionDraft({ draftId: voiceDraft.id })
+  assert.deepEqual(acceptedVoice.record.projectIds, [])
+  const after = await store.overview()
+  assert.equal(after.extractionDrafts.length, 0)
+  assert.equal(after.library.sources.find((source) => source.id === acceptedLink.created[0].record.id).projectIds.length, 0)
+  assert.equal(after.library.links.some((link) => link.id === acceptedLink.record.id), true)
+  const scopedAfter = await store.overview(project.id)
+  assert.equal(scopedAfter.library.sources.some((source) => source.title === 'Global source'), false)
+  assert.equal(scopedAfter.library.materials.some((material) => material.title === 'Global claim'), false)
+  assert.equal(scopedAfter.library.styleCards.some((card) => card.title === 'Global style'), false)
+  assert.equal(scopedAfter.library.voiceSamples.some((sample) => sample.title === 'Global voice'), false)
+  assert.equal(scopedAfter.library.links.length, 0)
+})
+
+test('extraction drafts respect archive, project cleanup and legacy state', async (t) => {
+  const store = await fixture(t)
+  const first = (await store.createProject({ title: 'Draft archive project' })).project
+  const second = (await store.createProject({ title: 'Other draft project' })).project
+  const firstDraft = (await store.saveExtractionDraft({ projectId: first.id, recordType: 'source', title: 'Pending source' })).extractionDraft
+  const secondDraft = (await store.saveExtractionDraft({
+    projectId: second.id, recordType: 'voiceSample', title: 'Voice from my draft', excerpt: 'A voice excerpt.', sourceTitle: 'History', sourceLocator: 'p. 1',
+  })).extractionDraft
+  await store.archiveProject({ projectId: first.id })
+  await assert.rejects(
+    () => store.saveExtractionDraft({ projectId: first.id, recordType: 'styleCard', title: 'Blocked style', excerpt: 'x', sourceTitle: 'x', sourceLocator: 'x' }),
+    (error) => error.code === 'project-archived',
+  )
+  await assert.rejects(
+    () => store.acceptExtractionDraft({ draftId: firstDraft.id }),
+    (error) => error.code === 'project-archived',
+  )
+  await assert.rejects(
+    () => store.rejectExtractionDraft({ draftId: firstDraft.id }),
+    (error) => error.code === 'project-archived',
+  )
+  const secondDraftTwo = (await store.saveExtractionDraft({
+    projectId: second.id, recordType: 'styleCard', title: 'Second project style', excerpt: 'A second excerpt.', sourceTitle: 'History', sourceLocator: 'p. 2',
+  })).extractionDraft
+  assert.equal((await store.read()).extractionDrafts.length, 3)
+  await store.deleteProject({ projectId: first.id })
+  const afterDelete = await store.read()
+  assert.deepEqual(afterDelete.extractionDrafts.map((draft) => draft.id).sort(), [secondDraft.id, secondDraftTwo.id].sort())
+  assert.equal(afterDelete.extractionDrafts.some((draft) => draft.projectId === first.id), false)
+  assert.equal((await store.overview()).library.sources.length, 0)
+})
+
 test('old state files without a library remain readable and normalize on read', async (t) => {
   const store = await fixture(t)
   const legacy = emptyWorkbenchState()
@@ -778,13 +1118,17 @@ test('old state files without a library remain readable and normalize on read', 
   await writeFile(store.stateFile, JSON.stringify(legacy), 'utf8')
   const read = await store.read()
   assert.deepEqual(read.library, { sources: [], materials: [], links: [], styleCards: [], voiceSamples: [] })
+  assert.deepEqual(read.extractionDrafts, [])
   const overview = await store.overview()
   assert.deepEqual(overview.library, read.library)
+  assert.deepEqual(overview.extractionDrafts, [])
   const saved = await store.saveSource({ title: 'Legacy source' })
   assert.equal(saved.state.library.sources.length, 1)
   const raw = JSON.parse(await readFile(store.stateFile, 'utf8'))
   assert.equal(raw.library.sources[0].title, 'Legacy source')
   await writeFile(store.stateFile, JSON.stringify({ ...legacy, library: { materials: 'bad' } }), 'utf8')
+  await assert.rejects(() => store.read(), (error) => error.code === 'state-invalid')
+  await writeFile(store.stateFile, JSON.stringify({ ...legacy, extractionDrafts: 'bad' }), 'utf8')
   await assert.rejects(() => store.read(), (error) => error.code === 'state-invalid')
   const legacySource = { id: 'src-legacy', title: 'Legacy source', author: '', url: '', kind: 'article', note: '' }
   const legacyLibrary = { sources: [legacySource], materials: [], links: [], styleCards: [], voiceSamples: [] }

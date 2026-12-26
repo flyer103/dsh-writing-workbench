@@ -72,10 +72,10 @@ test('library actions are available to the workbench UI and safe subset is expos
   assert.equal(linked.state.library.links.length, 1)
 
   const tool = buildTool(store)
-  for (const action of ['save-source', 'save-material', 'link-materials', 'save-style-card', 'save-voice-sample']) {
+  for (const action of ['save-source', 'save-material', 'link-materials', 'save-style-card', 'save-voice-sample', 'save-extraction-draft']) {
     assert.equal(tool.parameters.properties.action.enum.includes(action), true, action)
   }
-  for (const action of ['delete-source', 'delete-material', 'delete-link', 'delete-style-card', 'delete-voice-sample', 'pin-library-item']) {
+  for (const action of ['delete-source', 'delete-material', 'delete-link', 'delete-style-card', 'delete-voice-sample', 'pin-library-item', 'accept-extraction-draft', 'reject-extraction-draft']) {
     assert.equal(tool.parameters.properties.action.enum.includes(action), false, action)
     await assert.rejects(() => tool.execute({ action }), (error) => error.code === 'unknown-action')
   }
@@ -192,6 +192,107 @@ test('model Library writes stay inside the supplied project and never bypass arc
   assert.equal(after.library.materials.find((material) => material.id === materialA.id).body, 'A-PRIVATE-VALUE')
   assert.equal(after.library.styleCards.find((card) => card.id === cardA.id).title, 'A card')
   assert.equal(after.library.voiceSamples.find((sample) => sample.id === voiceA.id).title, 'A voice')
+})
+
+test('extraction draft tool is project-scoped and accept/reject stay UI-only', async (t) => {
+  const store = await fixture(t)
+  const projectA = (await store.createProject({ title: 'Draft host A' })).project
+  const projectB = (await store.createProject({ title: 'Draft host B' })).project
+  const tool = buildTool(store)
+  const style = await tool.execute({
+    action: 'save-extraction-draft', projectId: projectA.id, recordType: 'styleCard',
+    title: 'AI style draft', excerpt: 'An exact excerpt from my history.', sourceTitle: 'My history', sourceLocator: 'section 3',
+    annotation: 'Before edit.', tags: ['ai-extracted'],
+  })
+  assert.match(style.draft.id, /^draft-/)
+  assert.equal(style.draft.payload.annotation, 'Before edit.')
+  assert.equal('state' in style, false)
+  const unscoped = await tool.execute({ action: 'state' })
+  assert.deepEqual(unscoped.state.extractionDrafts, [])
+  assert.deepEqual(unscoped.state.library, { sources: [], materials: [], links: [], styleCards: [], voiceSamples: [] })
+  const stateA = await tool.execute({ action: 'state', projectId: projectA.id })
+  assert.equal(stateA.state.extractionDrafts.length, 1)
+  assert.equal(stateA.state.extractionDrafts[0].id, style.draft.id)
+  assert.equal(stateA.state.library.styleCards.length, 0)
+  const stateB = await tool.execute({ action: 'state', projectId: projectB.id })
+  assert.deepEqual(stateB.state.extractionDrafts, [])
+
+  const edited = await tool.execute({
+    action: 'save-extraction-draft', projectId: projectA.id, draftId: style.draft.id, annotation: 'After edit.',
+  })
+  assert.equal(edited.draft.payload.annotation, 'After edit.')
+  assert.equal(edited.draft.payload.title, 'AI style draft')
+  await assert.rejects(
+    () => tool.execute({ action: 'save-extraction-draft', projectId: projectB.id, draftId: style.draft.id, annotation: 'hijacked' }),
+    (error) => error.code === 'draft-not-found',
+  )
+
+  const source = await tool.execute({ action: 'save-extraction-draft', projectId: projectA.id, recordType: 'source', title: 'AI research source', kind: 'article' })
+  const material = await tool.execute({
+    action: 'save-extraction-draft', projectId: projectA.id, draftId: undefined, recordType: 'material',
+    title: 'AI evidence draft', form: 'quote', body: 'A quoted claim.', locator: 'p. 2', sourceDraftId: source.draft.id,
+    confidence: 'verified', status: 'used', note: 'Keep checking.',
+  })
+  assert.equal(material.draft.payload.sourceDraftId, source.draft.id)
+  assert.equal(material.draft.payload.confidence, 'unverified')
+  assert.equal(material.draft.payload.status, 'inbox')
+  assert.equal((await tool.execute({ action: 'state', projectId: projectA.id })).state.library.materials.length, 0)
+
+  const accepted = await performAction(store, { action: 'accept-extraction-draft', draftId: material.draft.id })
+  assert.equal(accepted.recordType, 'material')
+  assert.deepEqual(accepted.created.map((entry) => entry.recordType), ['source', 'material'])
+  assert.equal(accepted.record.sourceId, accepted.created[0].record.id)
+  assert.equal(accepted.record.status, 'inbox')
+  assert.equal(accepted.state.extractionDrafts.map((draft) => draft.id).join(','), style.draft.id)
+  assert.equal(accepted.state.library.materials.length, 1)
+  await assert.rejects(
+    () => tool.execute({ action: 'accept-extraction-draft', draftId: style.draft.id }),
+    (error) => error.code === 'unknown-action',
+  )
+  await assert.rejects(
+    () => tool.execute({ action: 'reject-extraction-draft', draftId: style.draft.id }),
+    (error) => error.code === 'unknown-action',
+  )
+  const rejected = await performAction(store, { action: 'reject-extraction-draft', draftId: style.draft.id })
+  assert.equal(rejected.rejectedDrafts.length, 1)
+  assert.deepEqual(rejected.state.extractionDrafts, [])
+  assert.deepEqual((await tool.execute({ action: 'state' })).state.extractionDrafts, [])
+})
+
+test('workbench-level extraction drafts can be proposed without a project and accept unpinned', async (t) => {
+  const store = await fixture(t)
+  const project = (await store.createProject({ title: 'Unrelated host project' })).project
+  const tool = buildTool(store)
+  const style = await tool.execute({
+    action: 'save-extraction-draft', recordType: 'styleCard', title: 'No-project style',
+    excerpt: 'An exact excerpt from a legacy article.', sourceTitle: 'Legacy article', sourceLocator: 'paragraph 3', annotation: 'Before edit.',
+  })
+  assert.equal(style.draft.projectId, null)
+  const source = await tool.execute({ action: 'save-extraction-draft', recordType: 'source', title: 'No-project source' })
+  assert.equal(source.draft.projectId, null)
+  const material = await tool.execute({
+    action: 'save-extraction-draft', recordType: 'material', title: 'No-project evidence', form: 'quote',
+    body: 'Evidence from the legacy article.', locator: 'section 2', sourceDraftId: source.draft.id,
+  })
+  assert.equal(material.draft.projectId, null)
+  const unscoped = await tool.execute({ action: 'state' })
+  assert.deepEqual(unscoped.state.extractionDrafts, [])
+  assert.deepEqual((await tool.execute({ action: 'state', projectId: project.id })).state.extractionDrafts, [])
+  const updated = await tool.execute({ action: 'save-extraction-draft', draftId: style.draft.id, annotation: 'Global update.' })
+  assert.equal(updated.draft.payload.annotation, 'Global update.')
+  await assert.rejects(
+    () => tool.execute({ action: 'save-extraction-draft', projectId: project.id, draftId: style.draft.id, annotation: 'wrong scope' }),
+    (error) => error.code === 'draft-not-found',
+  )
+  const acceptedMaterial = await performAction(store, { action: 'accept-extraction-draft', draftId: material.draft.id })
+  assert.deepEqual(acceptedMaterial.created.map((entry) => entry.recordType), ['source', 'material'])
+  assert.deepEqual(acceptedMaterial.created[0].record.projectIds, [])
+  assert.deepEqual(acceptedMaterial.record.projectIds, [])
+  assert.equal(acceptedMaterial.state.extractionDrafts.length, 1)
+  const acceptedStyle = await performAction(store, { action: 'accept-extraction-draft', draftId: style.draft.id })
+  assert.deepEqual(acceptedStyle.record.projectIds, [])
+  assert.deepEqual(acceptedStyle.state.extractionDrafts, [])
+  assert.equal((await tool.execute({ action: 'state', projectId: project.id })).state.library.styleCards.length, 0)
 })
 
 test('buildTool exposes the writing_workbench action schema and executes state', async (t) => {

@@ -165,8 +165,22 @@ library/
 
 #### 声音样本 Voice sample
 
-- `title`、`excerpt`、`note`、`tags`、`projectIds`、时间戳。
+- `title`、`excerpt`、`note`、`sourceTitle`、`sourceUrl`、`sourceLocator`、`tags`、`projectIds`、时间戳。
 - 作者自己的最佳段落是一等资产；项目可以选择一张声音样本作为项目级 voice reference。声音样本不用于复制措辞，只用于保留句法、语气和判断方式。
+
+### AI 辅助提取草稿
+
+Style 与 Library 共用一条「AI 提取 → 草稿 → 作者确认 → 正式记录」管线。提取流程的提示词与 skill 要求 AI 读取用户在提取会话中附上的文档，并只写入 `extractionDrafts`；工具本身仍保留正常的正式保存动作供其他写作任务使用，不是单独的受限模式。草稿在作者接受前不属于 `library`，不参与项目作用域、检索、写作上下文或 pin。
+
+- 入口：Library 和 Styles 各有 **AI 提取**入口，目标可以是活跃项目，也可以是 **仅工作台（不关联项目）**。沿用项目页方式打开新的 DSH 会话并带上模式和范围提示词；全局提取不传 `projectId`，不读取其他项目的私有资料，只分析本次会话附上的文档。另一个会话的附件不跨会话继承，用户需要在提取会话中附上文档或给出可读文件路径。
+- 范围：项目草稿的 `projectId` 是活跃项目 id；工作台级草稿的 `projectId: null`，不出现在任何项目作用域视图或项目过滤视图，也不会进入项目写作上下文。全局提取自包含：Material 使用同范围的 Source 草稿（或工作台级未 pin 的现有 Source），Link 端点使用同范围的 Material 草稿（或工作台级未 pin 的现有 Material），不能引用项目记录。接受全局草稿创建的记录 `projectIds: []`，不自动 pin；作者后续仍可用项目复选框 pin 到具体项目。全局 Material 同样保持 `status: inbox`、`confidence: unverified`。项目草稿与工作台级草稿不能互相引用或混用 `projectId`。
+- Library 模式：从研究资料提议 Source、Material 和 Link 草稿。Material 草稿必须引用项目可见的现有 Source（`sourceId`，全局范围仅限未 pin 的现有 Source）或同范围的 Source 草稿（`sourceDraftId`），必须有非空正文和原文定位；Link 草稿的端点使用项目已 pin 的现有 Material id（全局范围仅限未 pin 的现有 Material）或同范围的 Material 草稿 id。AI 不能把 Material 提议成 `processed`/`used` 或已核实。项目草稿携带默认 `status: inbox`、`confidence: unverified`，作者可在接受后继续编辑和复核。
+- Styles 模式：从用户自己的历史文档提议 VoiceSample 和 StyleCard 草稿。草稿必须带逐字 `excerpt`、来源标题和来源定位；StyleCard 可带 `sourceUrl`，VoiceSample 也保存 `sourceTitle`、`sourceUrl`、`sourceLocator`。外部作者的文章只能生成 StyleCard，VoiceSample 只来自作者自己的写作。没有真实 before/after 对照时不生成。
+- 草稿记录：`id`、`projectId`（项目 id 或 `null`）、`recordType`（source / material / link / styleCard / voiceSample）、`payload`、`createdAt`、`updatedAt`。`payload` 按记录类型的字段与正式保存一致，并携带草稿依赖引用或来源定位。草稿上限 100 条/项目；工作台级草稿也最多 100 条。只保存短摘录与定位，不保存整篇文档。
+- 作者审核：Workbench 在对应标签页显示项目过滤后的等待确认草稿，可逐条 Edit、Accept、Reject。AI 可通过 `save-extraction-draft` 新建或修改自己的待确认草稿；接受、拒绝和起草稿正式记录是人工 UI 动作，不接受模型自动确认。
+- 接受：项目草稿创建的 Source / Material / StyleCard / VoiceSample 自动 pin 到草稿所属活跃项目；工作台级草稿创建的记录 `projectIds: []`，不自动 pin。Material 使用 `status: inbox`、`confidence: unverified`。接受一个依赖其他草稿的记录时，按 Source → Material → Link 的顺序递归接受其依赖并把引用重写到新 id。已接受的草稿从草稿集合移除，正式记录保留。返回给模型的写结果与项目作用域 `state` 只包含当前项目。
+- 拒绝：删除该草稿以及依赖它的同范围草稿（例如拒绝 Source 草稿会移除引用它的 Material 草稿及依赖这些素材的 Link 草稿）。删除项目会清理其全部草稿；工作台级草稿不受项目归档影响，归档项目只拒绝其项目草稿的保存、接受和拒绝，取消归档后待确认草稿仍在。
+- 溯源：Source/Material 通过 Source 草稿或现有 Source 与 locator 保存出处；StyleCard 增加可选 `sourceLocator`；VoiceSample 增加可选 `sourceTitle`、`sourceUrl`、`sourceLocator`。旧 Style/Voice 记录缺少这些字段时按空字符串读取，不影响已有数据。
 
 ### 对现有流程的落点
 
@@ -235,6 +249,7 @@ library/
 - 完整 overview 返回整个 Library；项目作用域 state 只返回直接 pin 到当前项目的来源、当前项目已 pin 素材引用的来源、当前项目已 pin 的素材、内部链接、风格卡和声音样本；其他项目和未 pin 内容不可见。
 - 写作 skill 在 brief/research/outline/draft/review/revise 中使用 Library 与风格参考；review 使用带严重度的 rubric，finding 带定位、理由和最小修复；修订给出回应表；所有 AI 行为保留作者责任与人工 Approve。
 - 新建、保存、更新、删除、删除级联（来源/素材/项目）、来源/素材/风格卡/声音样本的项目 pin 与 unpin、项目作用域隔离、旧 state 兼容（含缺少 `projectIds` 的 Source）、图布局/过滤和本地化键覆盖有自动化测试；关键 UI 路径在实际 DSH 中验证。
+- AI 辅助提取草稿覆盖 Library 与 Styles：草稿在确认前不出现在正式 Library/Styles 或项目作用域记录中；作者可编辑、逐个接受、拒绝并级联清理；接受后带出处/定位进入正式记录并 pin 到项目；跨项目引用、归档、项目删除清理和旧 state 缺少 `extractionDrafts` 都有自动化测试；入口展示与编辑/接受/拒绝路径在实际 DSH 中验证，真实附件会话发起未点验。
 
 ## 尚未定下来的实现细节
 
