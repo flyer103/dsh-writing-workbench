@@ -705,6 +705,72 @@ test('style cards, voice samples and project pins enforce scope and clean up on 
   assert.equal(deletedVoice.voiceSample.id, voice.voiceSample.id)
 })
 
+test('sources pin directly, combine with pinned material references and clean up with projects', async (t) => {
+  const store = await fixture(t)
+  const first = (await store.createProject({ title: 'First project' })).project
+  const second = (await store.createProject({ title: 'Second project' })).project
+  const direct = (await store.saveSource({ title: 'Directly pinned source', kind: 'book', projectId: first.id })).source
+  const referenced = (await store.saveSource({ title: 'Referenced source', kind: 'article' })).source
+  const unrelated = (await store.saveSource({ title: 'Unrelated source', kind: 'data' })).source
+  assert.deepEqual(direct.projectIds, [first.id])
+  assert.deepEqual(referenced.projectIds, [])
+  const evidence = (await store.saveMaterial({
+    title: 'Evidence from referenced source', form: 'quote', body: 'REFERENCED-SOURCE-BODY', sourceId: referenced.id, projectId: first.id,
+  })).material
+
+  const scoped = await store.overview(first.id)
+  assert.deepEqual(scoped.library.sources.map((source) => source.title).sort(), ['Directly pinned source', 'Referenced source'])
+  assert.deepEqual(scoped.library.sources.find((source) => source.id === direct.id).projectIds, [first.id])
+  assert.deepEqual(scoped.library.sources.find((source) => source.id === referenced.id).projectIds, [])
+  assert.equal(scoped.library.sources.some((source) => source.id === unrelated.id), false)
+
+  const secondScoped = await store.overview(second.id)
+  assert.equal(secondScoped.library.sources.length, 0)
+  assert.equal(secondScoped.library.materials.length, 0)
+
+  const pinnedTwice = await store.pinLibraryItem({ kind: 'source', id: direct.id, projectId: second.id, pinned: true })
+  assert.deepEqual(pinnedTwice.source.projectIds.sort(), [first.id, second.id].sort())
+  const secondAfterPin = await store.overview(second.id)
+  assert.deepEqual(secondAfterPin.library.sources.map((source) => source.id), [direct.id])
+  assert.deepEqual(secondAfterPin.library.sources[0].projectIds, [second.id])
+  assert.equal(secondAfterPin.library.sources[0].projectIds.includes(first.id), false)
+  const unpinned = await store.pinLibraryItem({ kind: 'source', id: direct.id, projectId: second.id, pinned: false })
+  assert.deepEqual(unpinned.source.projectIds, [first.id])
+  assert.equal((await store.overview(second.id)).library.sources.length, 0)
+
+  const pinnedBySave = await store.saveSource({ id: referenced.id, projectId: second.id, note: 'Pinned to the second project by save.' })
+  assert.deepEqual(pinnedBySave.source.projectIds, [second.id])
+  assert.deepEqual((await store.overview(second.id)).library.sources.map((source) => source.id), [referenced.id])
+  assert.deepEqual((await store.pinLibraryItem({ kind: 'source', id: referenced.id, projectId: second.id, pinned: false })).source.projectIds, [])
+
+  const edited = await store.saveSource({ id: direct.id, title: 'Directly pinned source, edited', note: 'Kept its pins.' })
+  assert.deepEqual(edited.source.projectIds, [first.id])
+  assert.equal((await store.overview(first.id)).library.sources.find((source) => source.id === direct.id).title, 'Directly pinned source, edited')
+  await store.pinLibraryItem({ kind: 'source', id: direct.id, projectId: second.id, pinned: true })
+
+  await store.archiveProject({ projectId: first.id })
+  await assert.rejects(
+    () => store.saveSource({ title: 'Blocked source', projectId: first.id }),
+    (error) => error.code === 'project-archived',
+  )
+  await assert.rejects(
+    () => store.pinLibraryItem({ kind: 'source', id: unrelated.id, projectId: first.id, pinned: true }),
+    (error) => error.code === 'project-archived',
+  )
+  assert.deepEqual((await store.read()).library.sources.find((source) => source.id === unrelated.id).projectIds, [])
+
+  await store.deleteProject({ projectId: first.id })
+  const afterDelete = await store.overview()
+  assert.deepEqual(afterDelete.library.sources.find((source) => source.id === direct.id).projectIds, [second.id])
+  assert.deepEqual(afterDelete.library.sources.find((source) => source.id === referenced.id).projectIds, [])
+  assert.equal(afterDelete.library.sources.some((source) => source.id === direct.id), true)
+  const secondAfterDelete = await store.overview(second.id)
+  assert.deepEqual(secondAfterDelete.library.sources.map((source) => source.id), [direct.id])
+  assert.deepEqual(secondAfterDelete.library.sources[0].projectIds, [second.id])
+  assert.equal(afterDelete.library.materials.find((material) => material.id === evidence.id).sourceId, referenced.id)
+  assert.equal(JSON.stringify(afterDelete).includes('REFERENCED-SOURCE-BODY'), true)
+})
+
 test('old state files without a library remain readable and normalize on read', async (t) => {
   const store = await fixture(t)
   const legacy = emptyWorkbenchState()
@@ -719,6 +785,12 @@ test('old state files without a library remain readable and normalize on read', 
   const raw = JSON.parse(await readFile(store.stateFile, 'utf8'))
   assert.equal(raw.library.sources[0].title, 'Legacy source')
   await writeFile(store.stateFile, JSON.stringify({ ...legacy, library: { materials: 'bad' } }), 'utf8')
+  await assert.rejects(() => store.read(), (error) => error.code === 'state-invalid')
+  const legacySource = { id: 'src-legacy', title: 'Legacy source', author: '', url: '', kind: 'article', note: '' }
+  const legacyLibrary = { sources: [legacySource], materials: [], links: [], styleCards: [], voiceSamples: [] }
+  await writeFile(store.stateFile, JSON.stringify({ ...legacy, library: legacyLibrary }), 'utf8')
+  assert.deepEqual((await store.read()).library.sources[0].projectIds, [])
+  await writeFile(store.stateFile, JSON.stringify({ ...legacy, library: { ...legacyLibrary, sources: [{ ...legacySource, projectIds: 'bad' }] } }), 'utf8')
   await assert.rejects(() => store.read(), (error) => error.code === 'state-invalid')
 })
 

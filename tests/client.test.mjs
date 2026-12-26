@@ -179,6 +179,28 @@ test('library filters combine search, form, status and project scope', () => {
   assert.deepEqual(filterStyleCards(cards, { search: 'discovery' }).map((item) => item.id), ['s1'])
 })
 
+test('project sources combine direct pins with pinned material references', () => {
+  const sourcesForProject = loadBundle().__internals.sourcesForProject
+  const sources = [
+    { id: 's1', title: 'Direct', projectIds: ['p1'] },
+    { id: 's2', title: 'Referenced', projectIds: [] },
+    { id: 's3', title: 'Other project', projectIds: ['p2'] },
+    { id: 's4', title: 'Unrelated', projectIds: [] },
+  ]
+  const materials = [
+    { id: 'm1', projectIds: ['p1'], sourceId: 's2' },
+    { id: 'm2', projectIds: ['p1'], sourceId: 's1' },
+    { id: 'm3', projectIds: ['p2'], sourceId: 's3' },
+    { id: 'm4', projectIds: [], sourceId: 's4' },
+    { id: 'm5', projectIds: ['p1'], sourceId: 's3' },
+  ]
+  assert.deepEqual(sourcesForProject(sources, materials, 'p1').map((source) => source.id), ['s1', 's2', 's3'])
+  assert.deepEqual(sourcesForProject(sources, materials, 'p2').map((source) => source.id), ['s3'])
+  assert.deepEqual(sourcesForProject(sources, [], 'p1').map((source) => source.id), ['s1'])
+  assert.deepEqual(sourcesForProject([], materials, 'p1'), [])
+  assert.deepEqual(sourcesForProject(sources, materials, 'missing'), [])
+})
+
 test('client EN and ZH dictionaries cover the same keys', () => {
   const en = bundleSource.slice(bundleSource.indexOf('const EN = {'), bundleSource.indexOf('const ZH = {'))
   const zh = bundleSource.slice(bundleSource.indexOf('const ZH = {'), bundleSource.indexOf('const CSS = `'))
