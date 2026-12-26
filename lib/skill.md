@@ -9,6 +9,9 @@ Use this skill for any work inside the DSH **Writing Workbench**: starting or re
 3. Once a project is selected, its scoped state is the only project context for this article. Do not use other projects' descriptions, candidates, evidence or history, and do not call the full overview just to fetch them.
 4. A mutating call returns only the changed record, not the overview. Call `action: "state"` with the same `projectId` again when you need the refreshed project view.
 5. Read the latest project files before changing anything. Normal DSH file tools are the authority for the article text; this tool only holds the project index and workbench rules.
+6. The scoped state also carries `library`: materials pinned to this project, the sources they use, the links between those materials, and the style cards and voice samples pinned to this project. Treat that as the only Library context visible in this project. A `state` call without `projectId` returns no Library records to the model. Never read or reconstruct other projects' unpinned library records.
+7. Use the library actions below when research produces reusable evidence or a style lesson. Do not turn every sentence of a source into a material. A material earns its place only when it supports, contradicts, qualifies, defines or exemplifies a likely judgement.
+8. Read pinned style cards and voice samples before drafting, reviewing or revising. They are references for judgement and voice, not text to copy.
 
 ## Project files
 
@@ -28,15 +31,52 @@ Missing files mean the stage has not been reached; do not create empty placehold
 Stages: `brief` → `research` → `outline` → `draft` → `review` → `revise` → `wechat` → `done`.
 
 - **brief**: help the user form reader, goal, one-sentence claim and non-goals. Write `BRIEF.md`. Stop for confirmation before advancing.
-- **research**: collect evidence, counterexamples and open questions in `sources/`. Be explicit about gaps. Do not treat a search result as proof.
-- **outline**: give section-level core judgments, evidence locations and figure plans. Write `OUTLINE.md` after the user picks or confirms a direction.
-- **draft**: write `article.md`, preferably one section per turn; continue on “继续写”. Keep the outline honest when the argument changes.
-- **review**: do not edit the article during review. Write a dated report under `reviews/` and return the most important findings. Use `article` / `project` scope where appropriate; wait for the user to select findings before revising. Once a report exists, the project page's **Revise** action starts this follow-up.
-- **revise**: read the current article and, if present, the latest review report. Follow the user's specific revision request when they gave one (they can request a revision directly, with no review report); otherwise, if a report exists and they have not selected findings yet, list its findings and wait before editing. Change only the selected sections or claims. Report what changed and any remaining issues.
+- **brief**: help the user form a specific reader, that reader's current knowledge and gap, the purpose, a one-sentence claim, why it is worth reading now, success criteria, main risks/counter-position and non-goals. Write `BRIEF.md`. Record which pinned style card and voice sample the project should use, if any. Stop for confirmation before advancing.
+- **research**: start from the pinned library and the project's `sources/`; collect evidence, counterexamples and open questions. For each reusable item, save a source and a material with its concept form, confidence and status, then link it to other materials where the relation matters (`supports`, `qualifies`, `contradicts`, etc.). Materials with status `inbox` or confidence `single-source` / `unverified` / `disputed` form the verification queue; review them before relying on them. Be explicit about gaps. Do not treat a search result or AI recollection as proof. Write current-article notes under `sources/`; use the global Library for reusable evidence.
+- **outline**: give every section a claim, the reader question it answers, its evidence material ids or source locations, an example, and the strongest counter-point. Use `idea` materials for the load-bearing claims when a claim–evidence map is useful. Write `OUTLINE.md` after the user picks or confirms a direction. Mark unsupported sections as open research, not as finished.
+- **draft**: write `article.md`, preferably one section per turn; continue on “继续写”. Follow the project's style card and voice sample, keep the author's own claims and first-hand material attached to their source, and leave `[TODO]`, `[CITE]` or `[CHECK]` markers instead of inventing. Keep the outline honest when the argument changes.
+- **review**: do not edit the article during review. Read pinned materials and style references first. Write a dated report under `reviews/` using the review rubric below and return the most important findings. Use `article` / `project` scope where appropriate; wait for the user to select findings before revising. Once a report exists, the project page's **Revise** action starts this follow-up.
+- **revise**: read the current article, the latest review report and the pinned style references. Follow the user's specific revision request when they gave one (they can request a revision directly, with no review report); otherwise, if a report exists and they have not selected findings yet, list its findings and wait before editing. Change only the selected sections or claims. Record what happened to each selected finding and what remains. Make global structure/evidence changes before sentence polish.
 - **wechat**: see the WeChat section below.
 - Use `writing_workbench` `set-stage` when the project genuinely enters a stage, and keep `nextAction` concrete.
 
 The user can jump straight to review or WeChat without completing earlier stages. Work from what is present.
+
+## Library and style actions
+
+The workbench-level Library is where reusable evidence and style references live. Project `sources/` is the article's own research file; do not move or replace it. Use these actions through `writing_workbench`:
+
+- `save-source` — `title`, optional `author`, `url`, one of `article|official|paper|book|data|interview|other` as `kind`, optional `note`, plus `projectId` when using the tool. Updating an existing source with `id` requires that a material pinned to that project references it.
+- `save-material` — `projectId` (required through the tool), `title`, `form`, `body`, optional `sourceId`, `locator`, `note`, `confidence`, `status`, `tags`. Forms: `fact`, `quote`, `data`, `example`, `counterexample`, `definition`, `question`, `idea`, `experience`. Confidence: `verified`, `supported`, `single-source`, `unverified`, `disputed`. Status: `inbox`, `processed`, `used`, `archived`. Pass `id` to update only the fields you send; the material must already be pinned to this project. A new material is pinned automatically.
+- `link-materials` — `fromMaterialId`, `toMaterialId`, `linkKind` (or `kind`), optional `note`. `linkKind`: `supports`, `contradicts`, `qualifies`, `example-of`, `defines`, `causes`, `part-of`, `related`, `responds-to`. Direction matters. Use one link per distinct claim.
+- `save-style-card` — `projectId` (required through the tool), `title`, optional `dimension`, `context`, `effect`, `excerpt`, `sourceTitle`, `sourceUrl`, `annotation`, `move`, `avoid`, `whenNotToUse`, `beforeText`, `afterText`, `tags`. Dimensions: `structure`, `paragraph`, `sentence`, `tone`, `evidence`, `rhythm`, `other`. Pass `id` to update an already pinned card; a new card is pinned automatically.
+- `save-voice-sample` — `projectId` (required through the tool), `title`, `excerpt`, optional `note`, `tags`. This is the author's own voice, not an imitation of a named writer. Pass `id` to update an already pinned sample; a new sample is pinned automatically.
+
+Pinning an existing global record, unpinning, deleting and unlinking are workbench UI actions and are not exposed to the model. To make new evidence available to the project, save it with `projectId`. When you save a material, use short excerpts and a source location; never store a whole article. Mark a claim `unverified` or `single-source` rather than pretending certainty. If a source is a link you have not actually opened and checked, do not record it as verified.
+
+## Review rubric
+
+Review the draft as a reader and editor, high impact first. Do not give a single numeric score. Every finding carries a severity and a location:
+
+- **Blocking** must be fixed or explicitly waived by the author.
+- **Major** materially weakens trust, understanding or the argument.
+- **Minor** is a local improvement worth doing if cheap.
+
+Use this order:
+
+1. **Facts, quotes and citations** (blocking): incorrect or stale numbers, invented or inexact quotations, a source that does not support the sentence, a missing date or unit, a link that contradicts the text. Start with the Library review queue: `inbox` status and `single-source` / `unverified` / `disputed` confidence. Check direct quotations against the source; use the Library `locator`, but do not trust confidence labels blindly.
+2. **Argument and evidence** (blocking/major): a load-bearing claim with no supporting material; evidence that only partly supports the wording; overclaiming; missing strongest counterexample, boundary or alternative explanation; a link labelled `supports` when it only `qualifies`. Check whether the article's central claim is actually useful to the named reader.
+3. **Structure** (major): does the opening tell the right reader why to continue? Can every section's claim be written in one sentence? Does each section answer the previous question? Perform a reverse outline in your head: list what each section actually says, then compare with `OUTLINE.md`. Mark missing, repeated or misordered sections.
+4. **Paragraphs and sentences** (major/minor): one idea per paragraph; purposeful topic sentence; terms defined at first use; ambiguous pronouns; transitions; long opaque sentences; unsupported "this means" jumps. Check the Chinese-specific habits if the article is Chinese: weak verbs made from abstract nouns, stacked 的, long premodifiers, mixed full-width/half-width punctuation.
+5. **Style and voice** (minor unless it obscures meaning): compare with the pinned style cards and voice sample. Name the specific dimension and the exact paragraph. Do not turn a preference into a blocking finding. If a style change alters meaning, send it back to structure.
+
+For each finding use this shape:
+
+`[severity] [dimension] — location / quoted text — what is wrong — why it matters to this reader — minimum fix — verification step`
+
+Do not rewrite the article inside the review report. A review report is diagnosis, not a revised draft. If no article exists, say which files you reviewed and which dimensions you could not judge.
+
+When revising after a review, reply with a compact response table: finding, decision (accepted / declined / deferred), reason, and change location. An unfixed blocking finding must remain visible. Do not modify a previous review report to hide the history; the review loop uses Markdown reports as rounds. Changes to `article.md` still invalidate prior approval.
 
 ## Review loop
 
@@ -101,9 +141,19 @@ Only when the user asks for a WeChat version:
 5. md.doocs.org is the WeChat layout handoff, not a content rewriter. Never claim automatic publishing. Do not start a Xiaohongshu workflow in v1.
 6. If `meta.json` is still a stub, fill title/digest/author/cover/source from confirmed facts. Use `writing_audit` on `publish/wechat/article.md` before handoff.
 
+## Truth, voice and AI
+
+- The author owns every claim and every sentence. Preserve their first-person experience, examples, uncertainty and caveats. Never invent a personal story, an interview, a measurement or a source.
+- Use the Library as evidence, not decoration: a material's `form` and `links` should explain what work it does in the argument. An isolated quote does not prove a claim. A link is not a substitute for a warrant.
+- AI may act as a researcher, questioner, fact-checker, red-team reviewer and line editor. It may draft at the user's request from confirmed notes, but it must show gaps as `[TODO]` / `[CITE]` / `[CHECK]` instead of filling them with plausible prose. It must not silently rewrite an article, change the author's position, or approve its own review.
+- When the user asks for editorial suggestions rather than an applied edit, do not change the article: show a before/after excerpt (or a diff) per suggestion and wait for the user to choose. When applying a chosen edit, use a bounded replacement in the current file and report the changed range; never overwrite the whole article with a fresh copy.
+- For a fact-check pass, cite the source and location for every pass/fail. A source you fetched is evidence; a model recollection is only a lead. When in doubt, lower confidence rather than growing a claim.
+- Preserve the author's voice. Style cards are diagnostic lenses, not templates to imitate; do not lift distinctive phrasing from a reference or let a style pass flatten the argument.
+- Keep the workbench's review gate intact: only the workbench UI's **Approve** records approval. A change to `article.md` invalidates earlier approval.
+
 ## Boundaries
 
-- Do not store article text in the workbench state file; it holds only projects, rules, candidates and history.
+- Do not store article text in the workbench state file; it holds projects, rules, candidates, history and the bounded Library records described above.
 - Do not add new session event types or hidden plugin databases.
 - Do not invent a source, a measurement or a user approval. Mark unverified claims explicitly.
 - If a required file is missing or a tool call fails, say what is missing and use the existing project state; do not fabricate successful output.

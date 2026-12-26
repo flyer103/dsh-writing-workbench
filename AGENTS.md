@@ -30,7 +30,7 @@ There is no build step and no third-party runtime dependency. Do not add a bundl
 | `docs/CONTRACT.md` | State, routes, tool actions, rule semantics and verification boundary |
 | `locale/*.json`, `icon.svg` | Plugin Manager display metadata |
 
-The state file is an index. Article text and research notes stay in ordinary files under the project directory. Do not add article text, candidate prompts or UI copy to `state.json` beyond the documented fields.
+The state file is the workbench index plus the documented workbench-level Library records (sources, materials, links, style cards, voice samples). Article text and project research notes stay in ordinary files under the project directory. Do not add other article text, candidate prompts or UI copy to `state.json` beyond the documented fields.
 
 ## DSH coupling
 
@@ -44,7 +44,7 @@ The state file is an index. Article text and research notes stay in ordinary fil
 ## Verification expectations
 
 - `npm test` covers store, Host action wiring and the Client factory with stubs. It is not a browser test.
-- After installing or changing Client code, verify in the running DSH Web GUI (Desktop or `dsh web`): sidebar entry, empty state, new-project form, created project page, Rules and Evolution. Record what was actually observed.
+- After installing or changing Client code, verify in the running DSH Web GUI (Desktop or `dsh web`): sidebar entry, empty state, new-project form, created project page, Library/Styles, Rules and Evolution. Record what was actually observed.
 - The initial installed check observed the sidebar entry, empty page, new-project form, a created project page, Rules and Evolution. **Continue writing** was additionally verified through opening a new session, pre-filling the prompt, sending it, and receiving a skill-led draft `BRIEF.md` that stopped at the confirmation gate. A disposable project verified review → three candidates → confirm via Evolution → revoke via Rules; the article was not changed by the review. The fixture was removed and state restored. A headless Chrome import of the full article into md.doocs.org rendered its headings, tables, code blocks and four images without browser errors; the test used local absolute image URLs. The relative-image upload flow and final WeChat publishing remain unverified. Treat README and CONTRACT verification claims as the source of truth and update them when more is verified.
 - Keep README (en + zh), DESIGN and CONTRACT consistent when a route, action, state field or visible behavior changes. README summarizes; CONTRACT owns semantics.
 - The skill has now driven one real review/candidate/confirmation/revocation loop on a disposable project; keep such smoke tests clearly separated from the user's projects.

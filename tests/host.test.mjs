@@ -53,6 +53,120 @@ test('performAction rejects unknown and malformed actions without writing', asyn
   assert.equal((await store.read()).revision, 0)
 })
 
+test('library actions are available to the workbench UI and safe subset is exposed to the model tool', async (t) => {
+  const store = await fixture(t)
+  const created = await performAction(store, { action: 'create-project', title: 'Library host' })
+  const projectId = created.project.id
+  const source = await performAction(store, { action: 'save-source', title: 'Primary source', url: 'https://example.test/source', kind: 'paper' })
+  assert.match(source.source.id, /^src-/)
+  const claim = await performAction(store, {
+    action: 'save-material', title: 'Claim', form: 'idea', body: 'CLAIM-BODY', projectId,
+  })
+  const evidence = await performAction(store, {
+    action: 'save-material', title: 'Evidence', form: 'data', body: 'EVIDENCE-BODY', sourceId: source.source.id, projectId,
+  })
+  const linked = await performAction(store, {
+    action: 'link-materials', fromMaterialId: evidence.material.id, toMaterialId: claim.material.id, linkKind: 'supports',
+  })
+  assert.equal(linked.link.kind, 'supports')
+  assert.equal(linked.state.library.links.length, 1)
+
+  const tool = buildTool(store)
+  for (const action of ['save-source', 'save-material', 'link-materials', 'save-style-card', 'save-voice-sample']) {
+    assert.equal(tool.parameters.properties.action.enum.includes(action), true, action)
+  }
+  for (const action of ['delete-source', 'delete-material', 'delete-link', 'delete-style-card', 'delete-voice-sample', 'pin-library-item']) {
+    assert.equal(tool.parameters.properties.action.enum.includes(action), false, action)
+    await assert.rejects(() => tool.execute({ action }), (error) => error.code === 'unknown-action')
+  }
+
+  const toolMaterial = await tool.execute({
+    action: 'save-material', title: 'Tool material', form: 'fact', body: 'TOOL-BODY', projectId,
+  })
+  assert.equal(toolMaterial.material.projectIds.includes(projectId), true)
+  assert.equal('state' in toolMaterial, false)
+  const style = await performAction(store, {
+    action: 'save-style-card', title: 'Short-sentence card', dimension: 'sentence', excerpt: 'Short.', projectId,
+  })
+  const voice = await performAction(store, {
+    action: 'save-voice-sample', title: 'My voice', excerpt: 'A voice sample.', projectId,
+  })
+  const other = await performAction(store, { action: 'create-project', title: 'Other project' })
+  await performAction(store, {
+    action: 'save-material', title: 'Other secret', form: 'idea', body: 'OTHER-SECRET', projectId: other.project.id,
+  })
+  const unpinned = await performAction(store, {
+    action: 'pin-library-item', kind: 'style', id: style.styleCard.id, projectId, pinned: false,
+  })
+  assert.equal(unpinned.item.projectIds.includes(projectId), false)
+  assert.equal(unpinned.state.library.voiceSamples.find((sample) => sample.id === voice.voiceSample.id).projectIds.includes(projectId), true)
+
+  const scoped = await performAction(store, { action: 'state', projectId })
+  assert.equal(scoped.state.library.materials.some((material) => material.body === 'TOOL-BODY'), true)
+  assert.equal(scoped.state.library.styleCards.length, 0)
+  assert.equal(scoped.state.library.voiceSamples.length, 1)
+  assert.equal(JSON.stringify(scoped.state).includes('OTHER-SECRET'), false)
+  assert.equal(JSON.stringify(scoped.state).includes('Other project'), false)
+  const full = await performAction(store, { action: 'state' })
+  assert.equal(full.state.library.sources.length, 1)
+  assert.equal(full.state.library.materials.length, 4)
+  const toolUnscoped = await tool.execute({ action: 'state' })
+  assert.equal(toolUnscoped.state.library.materials.length, 0)
+  const toolScoped = await tool.execute({ action: 'state', projectId })
+  assert.equal(toolScoped.state.library.materials.length, 3)
+
+  const deleted = await performAction(store, { action: 'delete-material', id: toolMaterial.material.id })
+  assert.equal(deleted.material.id, toolMaterial.material.id)
+  assert.equal(deleted.state.library.materials.length, 3)
+})
+
+test('model Library writes stay inside the supplied project and never bypass archived read-only', async (t) => {
+  const store = await fixture(t)
+  const projectA = (await store.createProject({ title: 'Project A' })).project
+  const projectB = (await store.createProject({ title: 'Project B' })).project
+  const sourceA = await store.saveSource({ title: 'A source', kind: 'article' })
+  const materialA = (await store.saveMaterial({
+    title: 'A material', form: 'idea', body: 'A-PRIVATE-VALUE', sourceId: sourceA.source.id, projectId: projectA.id,
+  })).material
+  const cardA = (await store.saveStyleCard({
+    title: 'A card', dimension: 'sentence', excerpt: 'A private excerpt.', projectId: projectA.id,
+  })).styleCard
+  const voiceA = (await store.saveVoiceSample({
+    title: 'A voice', excerpt: 'A private voice.', projectId: projectA.id,
+  })).voiceSample
+  const tool = buildTool(store)
+
+  await assert.rejects(() => tool.execute({ action: 'save-material', title: 'Loose', form: 'fact', body: 'x' }), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => tool.execute({ action: 'save-style-card', title: 'Loose card' }), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => tool.execute({ action: 'save-voice-sample', title: 'Loose voice', excerpt: 'x' }), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => tool.execute({ action: 'save-source', title: 'Loose source' }), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => tool.execute({ action: 'save-material', id: materialA.id, body: 'changed without project' }), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => tool.execute({ action: 'save-material', id: materialA.id, projectId: projectB.id, status: 'used' }), (error) => error.code === 'material-not-found')
+  await assert.rejects(() => tool.execute({ action: 'save-style-card', id: cardA.id, projectId: projectB.id, title: 'hijacked' }), (error) => error.code === 'style-not-found')
+  await assert.rejects(() => tool.execute({ action: 'save-voice-sample', id: voiceA.id, projectId: projectB.id, title: 'hijacked' }), (error) => error.code === 'voice-not-found')
+  await assert.rejects(() => tool.execute({ action: 'save-source', id: sourceA.source.id, projectId: projectB.id, title: 'hijacked' }), (error) => error.code === 'source-not-found')
+
+  const sourceUpdate = await tool.execute({ action: 'save-source', id: sourceA.source.id, projectId: projectA.id, note: 'Still scoped to A.' })
+  assert.equal(sourceUpdate.source.note, 'Still scoped to A.')
+  const unscopedState = await tool.execute({ action: 'state' })
+  assert.equal(unscopedState.state.library.materials.length, 0)
+  assert.equal(unscopedState.state.library.sources.length, 0)
+  const stateB = await tool.execute({ action: 'state', projectId: projectB.id })
+  assert.equal(stateB.state.library.materials.length, 0)
+  assert.equal(JSON.stringify(stateB.state).includes('A-PRIVATE-VALUE'), false)
+  const stateA = await tool.execute({ action: 'state', projectId: projectA.id })
+  assert.equal(stateA.state.library.materials.some((material) => material.body === 'A-PRIVATE-VALUE'), true)
+
+  await store.archiveProject({ projectId: projectA.id })
+  await assert.rejects(() => tool.execute({ action: 'save-material', id: materialA.id, projectId: projectA.id, body: 'changed while archived' }), (error) => error.code === 'project-archived')
+  await assert.rejects(() => tool.execute({ action: 'save-style-card', id: cardA.id, projectId: projectA.id, title: 'changed while archived' }), (error) => error.code === 'project-archived')
+  await assert.rejects(() => tool.execute({ action: 'save-voice-sample', id: voiceA.id, projectId: projectA.id, title: 'changed while archived' }), (error) => error.code === 'project-archived')
+  const after = await store.read()
+  assert.equal(after.library.materials.find((material) => material.id === materialA.id).body, 'A-PRIVATE-VALUE')
+  assert.equal(after.library.styleCards.find((card) => card.id === cardA.id).title, 'A card')
+  assert.equal(after.library.voiceSamples.find((sample) => sample.id === voiceA.id).title, 'A voice')
+})
+
 test('buildTool exposes the writing_workbench action schema and executes state', async (t) => {
   const store = await fixture(t)
   const tool = buildTool(store)

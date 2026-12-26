@@ -34,6 +34,7 @@ test('a fresh workbench has a usable empty state', async (t) => {
     rules: [],
     candidates: [],
     history: [],
+    library: { sources: [], materials: [], links: [], styleCards: [], voiceSamples: [] },
   })
 })
 
@@ -512,6 +513,213 @@ test('concurrent mutations share one queue and keep unique ids', async (t) => {
   assert.equal(state.projects.length, 3)
   assert.equal(new Set(state.projects.map((project) => project.id)).size, 3)
   assert.equal(state.revision, 3)
+})
+
+test('the library stores sources, concept-form materials and directed links with safe edits', async (t) => {
+  const store = await fixture(t)
+  const savedSource = await store.saveSource({
+    title: 'On Writing Well',
+    author: 'William Zinsser',
+    url: 'https://example.test/on-writing-well',
+    kind: 'book',
+    note: 'A source note',
+  })
+  assert.match(savedSource.source.id, /^src-/)
+  assert.equal(savedSource.source.kind, 'book')
+
+  const quote = await store.saveMaterial({
+    title: 'Rewrite is the craft',
+    form: 'quote',
+    body: 'Rewriting is the essence of the craft.',
+    sourceId: savedSource.source.id,
+    locator: 'p. 12',
+    note: 'My note',
+    confidence: 'supported',
+    status: 'processed',
+    tags: ['writing', 'rewrite', 'writing'],
+  })
+  assert.match(quote.material.id, /^mat-/)
+  assert.deepEqual(quote.material.tags, ['writing', 'rewrite'])
+  assert.equal(quote.material.sourceId, savedSource.source.id)
+
+  const counter = await store.saveMaterial({
+    title: 'One draft is enough?',
+    form: 'counterexample',
+    body: 'A counterexample to a simple rule.',
+    confidence: 'unverified',
+    status: 'inbox',
+  })
+  assert.deepEqual(counter.material.tags, [])
+  assert.deepEqual(counter.material.projectIds, [])
+
+  const link = await store.linkMaterials({
+    fromMaterialId: counter.material.id,
+    toMaterialId: quote.material.id,
+    linkKind: 'qualifies',
+    note: 'A boundary case',
+  })
+  assert.equal(link.link.kind, 'qualifies')
+  assert.equal(link.link.fromMaterialId, counter.material.id)
+
+  const related = await store.linkMaterials({
+    fromMaterialId: counter.material.id,
+    toMaterialId: quote.material.id,
+    linkKind: 'related',
+  })
+  const removedLink = await store.deleteLink({ id: related.link.id })
+  assert.equal(removedLink.link.id, related.link.id)
+
+  await assert.rejects(
+    () => store.linkMaterials({ fromMaterialId: quote.material.id, toMaterialId: quote.material.id, linkKind: 'supports' }),
+    (error) => error.code === 'invalid-input',
+  )
+  await assert.rejects(
+    () => store.linkMaterials({ fromMaterialId: counter.material.id, toMaterialId: quote.material.id, linkKind: 'qualifies' }),
+    (error) => error.code === 'duplicate-link',
+  )
+  await assert.rejects(
+    () => store.linkMaterials({ fromMaterialId: 'missing', toMaterialId: quote.material.id, linkKind: 'supports' }),
+    (error) => error.code === 'material-not-found',
+  )
+  await assert.rejects(
+    () => store.saveMaterial({ title: 'Bad form', form: 'rumor', body: 'x' }),
+    (error) => error.code === 'invalid-input',
+  )
+  await assert.rejects(
+    () => store.saveMaterial({ title: 'Missing source', body: 'x', sourceId: 'src-missing' }),
+    (error) => error.code === 'source-not-found',
+  )
+
+  const updated = await store.saveMaterial({ id: quote.material.id, status: 'used', note: 'Updated note' })
+  assert.equal(updated.material.status, 'used')
+  assert.equal(updated.material.note, 'Updated note')
+  assert.equal(updated.material.title, quote.material.title)
+  assert.equal(updated.material.sourceId, savedSource.source.id)
+
+  const detached = await store.deleteSource({ id: savedSource.source.id })
+  assert.deepEqual(detached.detachedMaterialIds, [quote.material.id])
+  let full = await store.overview()
+  assert.equal(full.library.sources.length, 0)
+  assert.equal(full.library.materials.find((material) => material.id === quote.material.id).sourceId, '')
+  assert.equal(full.library.links.length, 1)
+
+  const deleted = await store.deleteMaterial({ id: quote.material.id })
+  assert.deepEqual(deleted.removedLinkIds, [link.link.id])
+  full = await store.overview()
+  assert.equal(full.library.materials.some((material) => material.id === quote.material.id), false)
+  assert.equal(full.library.links.length, 0)
+})
+
+test('style cards, voice samples and project pins enforce scope and clean up on delete', async (t) => {
+  const store = await fixture(t)
+  const first = (await store.createProject({ title: 'First project' })).project
+  const second = (await store.createProject({ title: 'Second project' })).project
+  const source = await store.saveSource({ title: 'Shared source', kind: 'article' })
+  const firstEvidence = await store.saveMaterial({
+    title: 'First evidence', form: 'data', body: 'FIRST-ONLY-DATA', sourceId: source.source.id, projectId: first.id,
+  })
+  const secondClaim = await store.saveMaterial({
+    title: 'Second claim', form: 'idea', body: 'SECOND-ONLY-CLAIM', projectId: second.id,
+  })
+  const firstClaim = await store.saveMaterial({
+    title: 'First claim', form: 'idea', body: 'FIRST-ONLY-CLAIM', projectId: first.id,
+  })
+  const localLink = await store.linkMaterials({
+    fromMaterialId: firstEvidence.material.id, toMaterialId: firstClaim.material.id, linkKind: 'supports',
+  })
+  const crossLink = await store.linkMaterials({
+    fromMaterialId: firstEvidence.material.id, toMaterialId: secondClaim.material.id, linkKind: 'related',
+  })
+  const card = await store.saveStyleCard({
+    title: 'Question opening',
+    dimension: 'structure',
+    context: 'Discovery essays',
+    effect: 'Give the reader a reason to continue',
+    excerpt: 'An essay does not begin with a statement.',
+    sourceTitle: 'The Age of the Essay',
+    sourceUrl: 'https://example.test/essay',
+    annotation: 'The question creates forward motion.',
+    move: 'Open with the question that the piece will answer.',
+    avoid: 'A rhetorical question with no real answer.',
+    whenNotToUse: 'Reference documentation.',
+    beforeText: 'This article is about essays.',
+    afterText: 'What makes an essay an essay?',
+    tags: ['opening'],
+    projectId: first.id,
+  })
+  assert.match(card.styleCard.id, /^style-/)
+  assert.equal(card.styleCard.beforeText, 'This article is about essays.')
+  const updatedCard = await store.saveStyleCard({ id: card.styleCard.id, annotation: 'An updated annotation.' })
+  assert.equal(updatedCard.styleCard.annotation, 'An updated annotation.')
+  assert.equal(updatedCard.styleCard.excerpt, card.styleCard.excerpt)
+  const voice = await store.saveVoiceSample({
+    title: 'My voice', excerpt: 'A voice sample paragraph.', note: 'Keep this rhythm.', projectId: first.id,
+  })
+  assert.match(voice.voiceSample.id, /^voice-/)
+  await assert.rejects(
+    () => store.saveVoiceSample({ title: 'No excerpt' }),
+    (error) => error.code === 'invalid-input',
+  )
+
+  const scoped = await store.overview(first.id)
+  assert.equal(scoped.library.materials.length, 2)
+  assert.equal(scoped.library.sources.length, 1)
+  assert.deepEqual(scoped.library.links.map((link) => link.id), [localLink.link.id])
+  assert.equal(scoped.library.styleCards.length, 1)
+  assert.equal(scoped.library.voiceSamples.length, 1)
+  assert.equal(scoped.library.materials.every((material) => material.projectIds.length === 1 && material.projectIds[0] === first.id), true)
+  assert.equal(JSON.stringify(scoped).includes('SECOND-ONLY-CLAIM'), false)
+  assert.equal(JSON.stringify(scoped).includes(crossLink.link.id), false)
+
+  const full = await store.overview()
+  assert.equal(full.library.materials.length, 3)
+  assert.equal(full.library.links.length, 2)
+
+  const unpinned = await store.pinLibraryItem({
+    kind: 'material', id: firstClaim.material.id, projectId: first.id, pinned: false,
+  })
+  assert.equal(unpinned.material.projectIds.includes(first.id), false)
+  const afterUnpin = await store.overview(first.id)
+  assert.equal(afterUnpin.library.links.length, 0)
+
+  await store.archiveProject({ projectId: first.id })
+  await assert.rejects(
+    () => store.saveMaterial({ title: 'Blocked', body: 'x', projectId: first.id }),
+    (error) => error.code === 'project-archived',
+  )
+  await assert.rejects(
+    () => store.pinLibraryItem({ kind: 'style', id: card.styleCard.id, projectId: first.id, pinned: false }),
+    (error) => error.code === 'project-archived',
+  )
+  await store.deleteProject({ projectId: first.id })
+  const afterDelete = await store.overview()
+  assert.equal(afterDelete.library.materials.find((material) => material.id === firstEvidence.material.id).projectIds.includes(first.id), false)
+  assert.equal(afterDelete.library.styleCards.find((item) => item.id === card.styleCard.id).projectIds.includes(first.id), false)
+  assert.equal(afterDelete.library.voiceSamples.find((item) => item.id === voice.voiceSample.id).projectIds.includes(first.id), false)
+  assert.equal(afterDelete.library.materials.some((material) => material.id === firstEvidence.material.id), true)
+  assert.equal(afterDelete.library.links.some((link) => link.id === localLink.link.id), true)
+
+  const deletedCard = await store.deleteStyleCard({ id: card.styleCard.id })
+  assert.equal(deletedCard.styleCard.id, card.styleCard.id)
+  const deletedVoice = await store.deleteVoiceSample({ id: voice.voiceSample.id })
+  assert.equal(deletedVoice.voiceSample.id, voice.voiceSample.id)
+})
+
+test('old state files without a library remain readable and normalize on read', async (t) => {
+  const store = await fixture(t)
+  const legacy = emptyWorkbenchState()
+  delete legacy.library
+  await writeFile(store.stateFile, JSON.stringify(legacy), 'utf8')
+  const read = await store.read()
+  assert.deepEqual(read.library, { sources: [], materials: [], links: [], styleCards: [], voiceSamples: [] })
+  const overview = await store.overview()
+  assert.deepEqual(overview.library, read.library)
+  const saved = await store.saveSource({ title: 'Legacy source' })
+  assert.equal(saved.state.library.sources.length, 1)
+  const raw = JSON.parse(await readFile(store.stateFile, 'utf8'))
+  assert.equal(raw.library.sources[0].title, 'Legacy source')
+  await writeFile(store.stateFile, JSON.stringify({ ...legacy, library: { materials: 'bad' } }), 'utf8')
+  await assert.rejects(() => store.read(), (error) => error.code === 'state-invalid')
 })
 
 test('resolveRoot expands the home shortcut and leaves explicit paths absolute', () => {

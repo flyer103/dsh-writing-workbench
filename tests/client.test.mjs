@@ -130,9 +130,12 @@ test('prompt templates always name the skill and project', () => {
     assert.match(prompt, /projectId: "harness"/)
   }
   assert.match(promptFor('review', project), /先不改正文/)
+  assert.match(promptFor('review', project), /Review rubric/)
+  assert.match(promptFor('review', project), /Library/)
   assert.match(promptFor('revise', project), /最新审稿报告/)
   assert.match(promptFor('revise', project), /具体修订要求/)
   assert.match(promptFor('revise', project), /不要先改正文/)
+  assert.match(promptFor('revise', project), /回应表/)
   assert.match(promptFor('wechat', project), /publish\/wechat\//)
   assert.equal(exportsObject.__internals.formatDate('not a date'), '')
 })
@@ -147,6 +150,82 @@ test('partitionProjects separates archived projects from active ones', () => {
   assert.deepEqual(groups.active.map((project) => project.id), ['active'])
   assert.deepEqual(groups.archived.map((project) => project.id), ['archived'])
   assert.deepEqual(partitionProjects(undefined), { active: [], archived: [] })
+})
+
+test('library filters combine search, form, status and project scope', () => {
+  const exportsObject = loadBundle()
+  const filterMaterials = exportsObject.__internals.filterMaterials
+  const materials = [
+    { id: 'a', title: 'Claim one', form: 'idea', status: 'processed', projectIds: ['p1'], tags: ['writing'], body: 'A claim about rewriting', note: '', locator: '' },
+    { id: 'b', title: 'Counterexample', form: 'counterexample', status: 'inbox', projectIds: ['p2'], tags: [], body: 'An exception', note: '', locator: '' },
+    { id: 'c', title: 'Data', form: 'data', status: 'used', projectIds: ['p1', 'p2'], tags: ['evidence'], body: '42%', note: '', locator: '' },
+  ]
+  assert.deepEqual(filterMaterials(materials, {}).map((item) => item.id), ['a', 'b', 'c'])
+  assert.deepEqual(filterMaterials(materials, { search: 'REWRITING' }).map((item) => item.id), ['a'])
+  assert.deepEqual(filterMaterials(materials, { form: 'data' }).map((item) => item.id), ['c'])
+  assert.deepEqual(filterMaterials(materials, { status: 'inbox' }).map((item) => item.id), ['b'])
+  assert.deepEqual(filterMaterials(materials, { projectId: 'p1' }).map((item) => item.id), ['a', 'c'])
+  assert.deepEqual(filterMaterials(materials, { attentionOnly: true }).map((item) => item.id), ['b'])
+  assert.deepEqual(filterMaterials(materials, { form: 'counterexample', projectId: 'p1' }), [])
+  assert.deepEqual(exportsObject.__internals.tagsFromText('one, two，three\nfour').slice(0, 4), ['one', 'two', 'three', 'four'])
+  const filterStyleCards = exportsObject.__internals.filterStyleCards
+  const cards = [
+    { id: 's1', title: 'Question opening', dimension: 'structure', projectIds: ['p1'], tags: ['opening'], context: 'Discovery essays', effect: '', excerpt: '', sourceTitle: '', annotation: '', move: '', avoid: '', whenNotToUse: '', beforeText: '', afterText: '' },
+    { id: 's2', title: 'Short sentence', dimension: 'sentence', projectIds: ['p2'], tags: [], context: '', effect: '', excerpt: 'Short.', sourceTitle: '', annotation: '', move: '', avoid: '', whenNotToUse: '', beforeText: '', afterText: '' },
+  ]
+  assert.deepEqual(filterStyleCards(cards, {}).map((item) => item.id), ['s1', 's2'])
+  assert.deepEqual(filterStyleCards(cards, { dimension: 'sentence' }).map((item) => item.id), ['s2'])
+  assert.deepEqual(filterStyleCards(cards, { projectId: 'p1' }).map((item) => item.id), ['s1'])
+  assert.deepEqual(filterStyleCards(cards, { search: 'discovery' }).map((item) => item.id), ['s1'])
+})
+
+test('client EN and ZH dictionaries cover the same keys', () => {
+  const en = bundleSource.slice(bundleSource.indexOf('const EN = {'), bundleSource.indexOf('const ZH = {'))
+  const zh = bundleSource.slice(bundleSource.indexOf('const ZH = {'), bundleSource.indexOf('const CSS = `'))
+  const entries = (block) => [...block.matchAll(/^      (?:'([^']+)'|([a-zA-Z0-9_]+)):/gm)].map((m) => m[1] || m[2])
+  const enEntries = entries(en)
+  const zhEntries = entries(zh)
+  const enKeys = new Set(enEntries)
+  const zhKeys = new Set(zhEntries)
+  assert.equal(enKeys.size, enEntries.length)
+  assert.equal(zhKeys.size, zhEntries.length)
+  assert.equal(enKeys.size, zhKeys.size)
+  assert.deepEqual([...enKeys].filter((key) => !zhKeys.has(key)), [])
+  assert.deepEqual([...zhKeys].filter((key) => !enKeys.has(key)), [])
+})
+
+test('the concept map groups materials by form, draws only valid links and respects the node limit', () => {
+  const exportsObject = loadBundle()
+  const layout = exportsObject.__internals.layoutConceptMap
+  const materials = [
+    { id: 'm1', title: 'Evidence one', form: 'fact', status: 'processed' },
+    { id: 'm2', title: 'Counter one', form: 'counterexample', status: 'inbox' },
+    { id: 'm3', title: 'Claim one', form: 'idea', status: 'used' },
+  ]
+  const links = [
+    { id: 'l1', fromMaterialId: 'm1', toMaterialId: 'm3', kind: 'supports' },
+    { id: 'l2', fromMaterialId: 'm2', toMaterialId: 'm3', kind: 'qualifies' },
+    { id: 'l3', fromMaterialId: 'm1', toMaterialId: 'missing', kind: 'related' },
+    { id: 'l4', fromMaterialId: 'm1', toMaterialId: 'm1', kind: 'related' },
+  ]
+  const map = layout(materials, links)
+  assert.equal(map.nodes.length, 3)
+  assert.equal(map.edges.length, 2)
+  assert.equal(map.total, 3)
+  assert.equal(map.truncated, false)
+  assert.equal(map.nodeW, 112)
+  assert.ok(map.width > 1000)
+  assert.equal(map.groups.find((group) => group.form === 'fact').count, 1)
+  assert.equal(map.groups.find((group) => group.form === 'idea').count, 1)
+  assert.ok(map.edges.every((edge) => edge.d.startsWith('M ')))
+  const limited = layout(materials, links, { limit: 2 })
+  assert.equal(limited.nodes.length, 2)
+  assert.equal(limited.truncated, true)
+  assert.equal(limited.edges.length, 0)
+  assert.equal(exportsObject.__internals.shortLabel('abcdefghij', 5), 'abcd…')
+  assert.equal(exportsObject.__internals.safeExternalUrl('https://example.test/a'), 'https://example.test/a')
+  assert.equal(exportsObject.__internals.safeExternalUrl('javascript:alert(1)'), '')
+  assert.equal(exportsObject.__internals.safeExternalUrl('example.test'), '')
 })
 
 test('directory-picker capability errors are recognized by code or message', () => {

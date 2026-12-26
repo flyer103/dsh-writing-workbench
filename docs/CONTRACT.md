@@ -1,6 +1,6 @@
 # Writing Workbench v1 contract
 
-Tested target: DSH `0.4.0-alpha.1`. This document describes what is implemented in v0.1, not future plans. Interaction intent lives in `DESIGN.md`.
+Tested target: DSH `0.4.0-alpha.1`. This document describes the implemented contract, not future plans. Interaction intent lives in `DESIGN.md`.
 
 ## Workbench root
 
@@ -32,11 +32,18 @@ Otherwise the Host persists the complete plugin config with the new `root` throu
   "projects": [],
   "rules": [],
   "candidates": [],
-  "history": []
+  "history": [],
+  "library": {
+    "sources": [],
+    "materials": [],
+    "links": [],
+    "styleCards": [],
+    "voiceSamples": []
+  }
 }
 ```
 
-Writes are serialized per `WorkbenchStore` instance and atomic (temp file + rename). A malformed state file is rejected with `state-invalid` rather than replaced. A project directory is `projects/<project-id>/`. Project ids match `[a-z0-9][a-z0-9-]{0,63}` and are never accepted from user-supplied paths.
+Writes are serialized per `WorkbenchStore` instance and atomic (temp file + rename). A malformed state file is rejected with `state-invalid` rather than replaced. A project directory is `projects/<project-id>/`. Project ids match `[a-z0-9][a-z0-9-]{0,63}` and are never accepted from user-supplied paths. State files from 0.4.1 and earlier that lack `library` are read with an empty library; the next mutation persists the normalized arrays.
 
 ### Project record
 
@@ -66,6 +73,24 @@ The optional fields `reviewApprovedAt` and `reviewApprovedHash` record the autho
 - `reviewedAt`, `approvedAt`, `articleUpdatedAt`: ISO timestamps or `null`.
 
 The review → revise loop repeats until the author approves. Any edit to `article.md`, including a manual or request-driven revision outside a review round, changes the hash or mtime so a prior approval is no longer `approved`; it becomes `needs-re-review` instead.
+
+### Library records
+
+`state.library` holds the workbench-level material and style reference library. Article and project research files remain ordinary Markdown outside `state.json`; the library stores bounded source/material/style text, not article drafts.
+
+- **Source**: `id`, `title`, `author`, `url`, `kind`, `note`, `createdAt`, `updatedAt`. `kind` is one of `article`, `official`, `paper`, `book`, `data`, `interview`, `other`.
+- **Material**: `id`, `title`, `form`, `body`, `sourceId`, `locator`, `note`, `confidence`, `status`, `tags`, `projectIds`, `createdAt`, `updatedAt`.
+  - `form` is the concept form: `fact`, `quote`, `data`, `example`, `counterexample`, `definition`, `question`, `idea`, `experience`.
+  - `confidence`: `verified`, `supported`, `single-source`, `unverified`, `disputed`.
+  - `status`: `inbox`, `processed`, `used`, `archived`.
+  - `sourceId` is empty or names an existing source. `tags` and `projectIds` are string arrays. Each project id in `projectIds` represents an explicit pin.
+- **Link**: `id`, `fromMaterialId`, `toMaterialId`, `kind`, `note`, `createdAt`. `kind`: `supports`, `contradicts`, `qualifies`, `example-of`, `defines`, `causes`, `part-of`, `related`, `responds-to`. Direction is significant. A link must name two existing materials, cannot be a self-link, and must not duplicate the same `from`/`to`/`kind` triple.
+- **Style card**: `id`, `title`, `dimension`, `context`, `effect`, `excerpt`, `sourceTitle`, `sourceUrl`, `annotation`, `move`, `avoid`, `whenNotToUse`, `beforeText`, `afterText`, `tags`, `projectIds`, `createdAt`, `updatedAt`. `dimension`: `structure`, `paragraph`, `sentence`, `tone`, `evidence`, `rhythm`, `other`.
+- **Voice sample**: `id`, `title`, `excerpt`, `note`, `tags`, `projectIds`, `createdAt`, `updatedAt`.
+
+Save actions accept an optional `id` to update an existing record; omitted fields retain their current values. Creating records needs a title, and voice samples also need an excerpt. Tags are trimmed and deduplicated. The server creates the ids (`src-…`, `mat-…`, `link-…`, `style-…`, `voice-…`); callers never choose record ids.
+
+Deleting a material removes every link that touches it. Deleting a source clears `sourceId` on affected materials while keeping the materials. Deleting a project removes its id from every library record's `projectIds`; the records themselves remain for reuse. `pin-library-item` and the `projectId` fields on save actions require a live, non-archived project.
 
 ### Rule record
 
@@ -117,7 +142,7 @@ Returns `{ "ok": true, "state": overview }`.
 
 Body is a JSON object with `action` plus action fields. A successful response is `{ "ok": true, "state": overview, ...result }`.
 
-Actions accepted by the HTTP endpoint (and, except for `delete-project` and `approve-review`, by the `writing_workbench` tool):
+Actions accepted by the HTTP endpoint (and, except for `delete-project`, `approve-review`, `pin-library-item`, `delete-source`, `delete-material`, `delete-link`, `delete-style-card`, and `delete-voice-sample`, by the `writing_workbench` tool):
 
 | action | fields | effect |
 |---|---|---|
@@ -133,8 +158,19 @@ Actions accepted by the HTTP endpoint (and, except for `delete-project` and `app
 | `reject-rule` | `candidateId` | remove a pending candidate and append history |
 | `revoke-rule` | `ruleId` | remove an active rule and keep its record in history |
 | `prepare-wechat` | `projectId`, optional `title`, `digest`, `author`, `cover`, `source` | create the WeChat handoff scaffold under `publish/wechat/` and set the stage to `wechat` |
+| `save-source` | `id?`, `title`, optional `author`, `url`, `kind`, `note` | create or update a library source and return it |
+| `save-material` | `id?`, `title`, optional `form`, `body`, `sourceId`, `locator`, `note`, `confidence`, `status`, `tags`, `projectId` | create or update a material; `projectId` pins it to that live project |
+| `link-materials` | `fromMaterialId`, `toMaterialId`, `linkKind` (or `kind`), optional `note` | create a directed material relation; rejects self-links, missing materials and duplicates |
+| `delete-link` | `id` | HTTP only; remove one material relation |
+| `delete-material` | `id` | HTTP only; remove the material and all links touching it |
+| `delete-source` | `id` | HTTP only; remove the source and clear `sourceId` on affected materials |
+| `save-style-card` | `id?`, `title`, optional `dimension`, `context`, `effect`, `excerpt`, `sourceTitle`, `sourceUrl`, `annotation`, `move`, `avoid`, `whenNotToUse`, `beforeText`, `afterText`, `tags`, `projectId` | create or update a style card; `projectId` pins it |
+| `delete-style-card` | `id` | HTTP only; remove a style card |
+| `save-voice-sample` | `id?`, `title`, `excerpt`, optional `note`, `tags`, `projectId` | create or update a voice sample; `projectId` pins it |
+| `delete-voice-sample` | `id` | HTTP only; remove a voice sample |
+| `pin-library-item` | `kind` (`material`/`style`/`voice`), `id`, `projectId`, `pinned` boolean | add or remove a project pin on a live, non-archived project |
 
-The client uses `create-project`, `archive-project`, `unarchive-project`, `delete-project`, `approve-review`, `confirm-rule`, `reject-rule`, and `revoke-rule`. The skill uses the model tool for all actions available to it; `delete-project` and `approve-review` are deliberately excluded so the model cannot delete projects or approve its own review.
+The client uses project, rule, review, WeChat and all Library actions (including the HTTP-only pin/unpin and deletes). The skill uses the model tool for all actions available to it; `delete-project` and `approve-review` are deliberately excluded so the model cannot delete projects or approve its own review. Pinning an existing global record and the Library deletes are also excluded from the model tool; a session can add new records to its project only by passing `projectId` to a save action.
 
 ### Project-scoped state
 
@@ -144,17 +180,18 @@ The client uses `create-project`, `archive-project`, `unarchive-project`, `delet
 - `rules` contains every workbench-scoped rule reduced to `id`, `text`, `category`, `scope`, `createdAt`, plus the full records of rules scoped to this project. Shared rules keep their provenance (`rationale`, `evidence`, `fromCandidate`) only in the full overview.
 - `candidates` contains every workbench-scoped candidate reduced to `id`, `text`, `category`, `scope`, plus the full records of candidates scoped to this project. Other projects' candidates are omitted.
 - `history` contains only entries whose `projectId` is this project (last 80). Workbench-level events without a `projectId` are omitted.
+- `library` contains only materials whose `projectIds` include this project, the sources those materials reference, links whose two endpoints are both in that material set, and style cards and voice samples pinned to this project. Each returned record's `projectIds` is reduced to this project id. Unpinned global library records and other projects' library records are omitted. The full overview returns the complete library.
 
-The full overview (no `projectId`, and `GET /writing-workbench/api/state`) remains the source for the workbench UI and includes active and archived projects, omitting tombstones. Starting a conversation from the project page includes the project id in the prompt and tells the skill to pass it as `projectId` to `state`, so a new article's session does not receive other projects' descriptions, candidate evidence or history. A scoped `state` for an archived project is allowed for read-only inspection and includes its `archivedAt`; a deleted project returns `project-not-found`.
+The full overview (no `projectId`, and `GET /writing-workbench/api/state`) remains the source for the workbench UI and includes active and archived projects, omitting tombstones, plus the complete library. Starting a conversation from the project page includes the project id in the prompt and tells the skill to pass it as `projectId` to `state`, so a new article's session does not receive other projects' descriptions, candidate evidence, history or unpinned library records. A scoped `state` for an archived project is allowed for read-only inspection and includes its `archivedAt`; a deleted project returns `project-not-found`.
 
 ### Archive and delete
 
-- Archived projects are read-only until restored. `set-stage`, `prepare-wechat`, and `propose-rule` when its `projectId` names an archived project return `project-archived`. `archive-project` and `unarchive-project` are allowed from both the HTTP action route and the model tool. Rule governance actions (`confirm-rule`, `reject-rule`, `revoke-rule`) remain available for archived projects.
+- Archived projects are read-only until restored. `set-stage`, `prepare-wechat`, `propose-rule` with that project, and Library save/pin calls with that `projectId` return `project-archived`. `archive-project` and `unarchive-project` are allowed from both the HTTP action route and the model tool. Rule governance actions (`confirm-rule`, `reject-rule`, `revoke-rule`) remain available for archived projects.
 - `delete-project` requires an archived project; an active project returns `project-not-archived`. It moves the project directory into the trash folder when it exists. The record stays in `state.json` with `deletedAt` so its id is never reused; `overview()` omits it, and all project actions treat it as `project-not-found`.
-- Deleting removes project-scoped rules and pending project-scoped candidates from the active arrays but appends one `project-deleted` event containing the removed records, the project snapshot and the trash relative path. Workbench-scoped rules, workbench-scoped candidates and earlier history are unchanged. No UI clears the trash; files stay there until the user removes them.
+- Deleting removes project-scoped rules and pending project-scoped candidates from the active arrays but appends one `project-deleted` event containing the removed records, the project snapshot and the trash relative path. Workbench-scoped rules, workbench-scoped candidates and earlier history are unchanged. It also removes the project id from every material/style-card/voice-sample `projectIds`; the library records remain reusable. No UI clears the trash; files stay there until the user removes them.
 - Directory move and state write cannot be one atomic transaction. The directory is moved first; if the atomic state write fails, the store attempts to move it back. A crash between the two leaves the state record archived and the files in `.trash/`. A session still writing to the old path can recreate an orphan `projects/<id>/` directory after deletion; docs tell the user to close active writing sessions before deleting.
 
-Errors use `{ "ok": false, "code": "<code>", "message": "…" }`. Current codes include `invalid-input`, `invalid-root`, `invalid-project-id`, `project-not-found`, `project-archived`, `project-not-archived`, `review-not-ready`, `rule-not-found`, `candidate-not-found`, `duplicate-rule`, `duplicate-candidate`, `unknown-action`, `state-invalid`, `config-unavailable`, `invalid-json`, `payload-too-large`. A non-GET/POST method returns 405.
+Errors use `{ "ok": false, "code": "<code>", "message": "…" }`. Current codes include `invalid-input`, `invalid-root`, `invalid-project-id`, `project-not-found`, `project-archived`, `project-not-archived`, `review-not-ready`, `rule-not-found`, `candidate-not-found`, `duplicate-rule`, `duplicate-candidate`, `source-not-found`, `material-not-found`, `link-not-found`, `style-not-found`, `voice-not-found`, `duplicate-link`, `unknown-action`, `state-invalid`, `config-unavailable`, `invalid-json`, `payload-too-large`. A non-GET/POST method returns 405.
 
 No other route is registered.
 
@@ -162,11 +199,11 @@ No other route is registered.
 
 ### Skill `writing-workbench`
 
-Registered globally through `ctx.skills.register` while the Host plugin is alive. Its body is `lib/skill.md`. It contains the lifecycle, the editing contract, the user's baseline editorial rules, the review → candidate rule process, the WeChat handoff rules, and archive/delete guidance. Before editing a project, the skill calls `writing_workbench` with `action: "state"`; when a project id is supplied, it passes that id as `projectId` and works only from the scoped view. It treats archived projects as read-only until restored and directs deletion requests to the workbench page because the tool cannot delete.
+Registered globally through `ctx.skills.register` while the Host plugin is alive. Its body is `lib/skill.md`. It contains the lifecycle, Library/save and pin actions, the concept-form and link vocabulary, the review rubric with severity and finding shape, the revision response rules, the truth/voice/AI rules, the editing contract, the user's baseline editorial rules, the review → candidate rule process, the WeChat handoff rules, and archive/delete guidance. Before editing a project, the skill calls `writing_workbench` with `action: "state"`; when a project id is supplied, it passes that id as `projectId` and works only from the scoped view, whose `library` contains only that project's pinned records. It treats archived projects as read-only until restored and directs deletion requests to the workbench page because the tool cannot delete.
 
 ### Tool `writing_workbench`
 
-Registered through `ctx.tools.register` when a tools service is present. Parameters are a plain JSON Schema: `action` is required and its enum is the action table above minus `delete-project` and `approve-review`. `buildTool` rejects an action outside that enum as `unknown-action`. Successful output is a JSON object, rendered as pretty-printed text:
+Registered through `ctx.tools.register` when a tools service is present. Parameters are a plain JSON Schema: `action` is required and its enum is the action table above minus `delete-project`, `approve-review`, `pin-library-item`, `delete-source`, `delete-material`, `delete-link`, `delete-style-card` and `delete-voice-sample`. `buildTool` rejects an action outside that enum as `unknown-action`. The schema also describes the Library fields (`id`, `author`, `url`, `kind`, `note`, `form`, `body`, `sourceId`, `locator`, `confidence`, `status`, `tags`, `fromMaterialId`, `toMaterialId`, `linkKind`, `dimension`, `context`, `effect`, `excerpt`, `sourceTitle`, `sourceUrl`, `annotation`, `move`, `avoid`, `whenNotToUse`, `beforeText`, `afterText`). Successful output is a JSON object, rendered as pretty-printed text:
 
 - `state` → `{ "state": overview }`, or the project-scoped view when `projectId` is passed
 - create / stage → `project`
@@ -176,8 +213,15 @@ Registered through `ctx.tools.register` when a tools service is present. Paramet
 - reject → `candidate`
 - revoke → `rule`
 - prepare-wechat → `project`, `pack` (paths, articleCreated/metaCreated, image counts and missing images)
+- save-source → `source`
+- save-material → `material`
+- link-materials → `link`
+- save-style-card → `styleCard`
+- save-voice-sample → `voiceSample`
 
-The tool omits the full `state` overview from every mutating action's result so a project session never regains the unscoped workbench view after its first update. Call `state` with the current `projectId` to refresh the scoped view. The HTTP action route still returns `{ ok: true, state: overview, …result }` for the workbench UI.
+The tool omits the full `state` overview from every mutating action's result so a project session never regains the unscoped workbench view after its first update. Call `state` with the current `projectId` to refresh the scoped view. The HTTP action route still returns `{ ok: true, state: overview, …result }` for the workbench UI. `save-source` and `save-style-card` accept an `id` to merge changes into an existing record; `save-material` and `save-voice-sample` do the same.
+
+The model tool enforces project context on Library writes: `save-source`, `save-material`, `save-style-card` and `save-voice-sample` require a live, non-archived `projectId`; an update by `id` is accepted only when the existing record is already pinned to that project (a source must be referenced by a material pinned to it). The HTTP UI route is not subject to those tool-only checks, so the author can curate global records and pin them. A `state` call through the tool without `projectId` returns an empty `library` object (projects, rules, candidates and history still follow the unscoped behavior); a `state` call with `projectId` returns only that project's pinned subset. A model can only see and mutate library records through a project context in which they are already pinned.
 
 The `prepare-wechat` action:
 - requires `article.md`; missing article returns `article-not-found`;
@@ -201,11 +245,17 @@ The Client module (`lib/client.js`) loads through `window.__ModuleLoader__` with
 - `locale` namespace `writing-workbench`, dictionaries `zh` and `en`
 - `inject` = `['slots', 'locale']`
 
-The page reads `/writing-workbench/api/state` on mount and uses `/writing-workbench/api/action` for its buttons. Tabs are Projects, Rules, Evolution and Settings. The project conversation actions inject `onStartSession(prompt)` through the slot's `inject` callback. Each prompt names the skill and project and tells the skill to pass the project id to `state`. The Continue writing and Prepare WeChat pack actions sit in the project action bar. Inside **Deliverables**, directly after the `reviews/` row, a **Review loop** panel shows the `review` status, `rounds`, latest report, the `Review ⇄ Revise → Approve` flow, and its actions: **Start review / Review again**, **Revise**, and **Approve**. **Revise** is available for any project with an article, so a user can request their own revision changes without a prior review report; when findings have not been selected from the latest report, the prompt asks the skill to list them and wait before editing. **Approve** is enabled only in `awaiting-confirmation`; it calls `approve-review` through the HTTP action route, not the model tool. It calls `ctx.get('uiWorkspace').startSession(undefined, { prompt })`; the UI itself does not write article files. The Projects page defaults to active projects and has a toggle that reveals archived projects. An active project page offers archive; an archived project page is read-only and offers restore plus a confirmed delete; deleting returns to the project list. The Settings tab has a Workspace section with the current folder in a path chip and a **Change folder…** button; it shows the default folder only when it differs. The dialog contains a folder path input, **Choose folder…**, **Use default**, Cancel and **Save folder**. **Choose folder…** opens the in-app folder browser when `uiWorkspace.listDirectory()` is available; otherwise it calls `uiWorkspace.pickDirectory()` for the native OS chooser (macOS, Windows, or desktop Linux with Zenity/KDialog; DSH falls back to the browse backend on remote, headless, or unsupported hosts). The browser lists subfolders with breadcrumbs and fills the path with **Use this folder**. Saving posts to `/writing-workbench/api/settings`, reloads state until the restarted plugin reports the requested root, closes on success, and shows a transient `Folder saved` notice.
+The page reads `/writing-workbench/api/state` on mount and uses `/writing-workbench/api/action` for its buttons. Tabs are Projects, Library, Styles, Rules, Evolution and Settings. The project conversation actions inject `onStartSession(prompt)` through the slot's `inject` callback. Each prompt names the skill and project and tells the skill to pass the project id to `state`; the Review and Revise prompts also point at pinned Library materials and style references and the rubric/response requirements. The Continue writing and Prepare WeChat pack actions sit in the project action bar. Inside **Deliverables**, directly after the `reviews/` row, a **Review loop** panel shows the `review` status, `rounds`, latest report, the `Review ⇄ Revise → Approve` flow, and its actions: **Start review / Review again**, **Revise**, and **Approve**. **Revise** is available for any project with an article, so a user can request their own revision changes without a prior review report; when findings have not been selected from the latest report, the prompt asks the skill to list them and wait before editing. **Approve** is enabled only in `awaiting-confirmation`; it calls `approve-review` through the HTTP action route, not the model tool. It calls `ctx.get('uiWorkspace').startSession(undefined, { prompt })`; the UI itself does not write article files.
+
+**Library tab**. The Library page shows stats for materials, links, sources and a **Review queue** toggle (materials with `status: inbox` or confidence `single-source` / `unverified` / `disputed`). It has search, form, status and project filters; **New material** and **New source** modals; a **Concept map** that groups nodes into lanes by concept form and draws directed, colour-coded arrows for valid links between currently visible materials; and a selected-material panel that shows the body, source, locator, tags, project pin checkboxes, edit/delete actions and relation list. The selected panel can add a relation (`target` material, relation type, optional note) and remove one. The map is the only graph: no external library or graph dependency is loaded. The map renders at most 80 nodes and shows a “narrow the filters” notice when more match; the material list still covers all matching rows.
+
+**Styles tab**. The Styles page shows style cards with dimension, context, effect, annotated excerpt, source link, transferable move, avoid/when-not-to-use guidance, optional before/after pair, tags, project pins, edit/delete. It also shows voice samples with excerpt, note, tags, project pins, edit/delete. The modals cover create and edit. A project page shows pinned material count and concept-form chips, the pins' combined link count, a short preview of pinned material titles, pinned style cards and voice samples, and **Open in Library** / **Open styles** buttons that jump to project-filtered views. A project page still shows read-only information for archived projects, but pin controls are not exposed on the archived page.
+
+The Projects page defaults to active projects and has a toggle that reveals archived projects. An active project page offers archive; an archived project page is read-only and offers restore plus a confirmed delete; deleting returns to the project list. The Settings tab has a Workspace section with the current folder in a path chip and a **Change folder…** button; it shows the default folder only when it differs. The dialog contains a folder path input, **Choose folder…**, **Use default**, Cancel and **Save folder**. **Choose folder…** opens the in-app folder browser when `uiWorkspace.listDirectory()` is available; otherwise it calls `uiWorkspace.pickDirectory()` for the native OS chooser (macOS, Windows, or desktop Linux with Zenity/KDialog; DSH falls back to the browse backend on remote, headless, or unsupported hosts). The browser lists subfolders with breadcrumbs and fills the path with **Use this folder**. Saving posts to `/writing-workbench/api/settings`, reloads state until the restarted plugin reports the requested root, closes on success, and shows a transient `Folder saved` notice.
 
 ## Verification boundary
 
-- Host/store/client unit tests are in `tests/`.
+- Host/store/client unit tests are in `tests/`; `npm run check` and `npm test` pass (53 tests at the time of this verification).
 - Installed verification: DSH `0.3.0-rc.4`, desktop profile. The left-sidebar entry, empty workbench page, new-project form, and created project page were observed in the running app.
 - Observed after installation: the **Continue writing** button opens a new DSH session and pre-fills the composer with the intended prompt. The prompt is not auto-sent.
 - Observed after pressing Send: the skill loaded, called `writing_workbench` state, read the pending candidate without confirming it, wrote a `BRIEF.md` draft, set the project next action, and stopped at the brief confirmation gate. The stage stayed `brief`.
@@ -214,6 +264,8 @@ The page reads `/writing-workbench/api/state` on mount and uses `/writing-workbe
 - Folder setting and legacy adoption were exercised in the installed Desktop app after recomposing the plugin: with no explicit root, the legacy default folder was moved once to `~/writing-workbench` with its state hash unchanged. The **Settings** tab showed the Workspace section with the folder path chip; **Change folder…** opened the dialog, which saved a temporary root through `configEditor`, closed, showed `Folder saved`, and displayed the new path. Opening the dialog again and clearing the field restored the default root with the existing project visible. The profile patch matched its pre-test backup and the saved state was unchanged. **Choose folder…** launched the native macOS chooser (`osascript` NSOpenPanel); no folder was selected in the automated check. Windows/Linux chooser behavior relies on DSH's directory-picker backends and was not run on those platforms, and the in-app folder browser (browse backend) was not exercised on this macOS host. Still unit-tested only: moving a legacy folder when the rename fails, a non-directory or invalid target path through the form, and the picker-unavailable error classifier.
 - The **Review loop** panel was exercised on a reviewed project after recomposing the plugin: Deliverables showed the loop directly after Reviews with `Round 1`, `Needs re-review` (the article was newer than the latest report), the latest report path, the `Review ⇄ Revise → Approve` flow, and `Review again` / `Revise` / disabled `Approve` actions. Store and Host tests cover the complete approval path, idempotent approval, invalidation by a later article edit, `review-not-ready`, archived projects, and rejection of `approve-review` by the model tool. Not exercised in the live GUI: clicking Approve, and the archived-project view hiding the loop.
 - DSH `0.4.0-alpha.1` compatibility check: the 0.4.0 bundle was skipped while `engines.dsh` accepted only `^0.3.0-rc.4`. After changing it to `^0.4.0-alpha.1` and recomposing, the bundle row returned, `include:dsh-writing-workbench` was active, `writing_workbench state` returned the agent project, and the Writing workbench sidebar entry and Projects panel rendered in the Desktop app. The upgrade guides for the target version were checked: none of their listed breaking surfaces are used by this plugin.
+- Library and Styles UI check (DSH `0.4.0-alpha.1`, desktop profile, 2026-12-26): both tabs and the concept map rendered in the running app. Through the UI, a source with author/URL/note was created; an `idea` material and a `data` material were created from it with locator and tags; the map placed them in the Idea / claim and Data lanes and drew a `supports` arrow with a relation label; the selected-material panel showed the relation, and a project pin checkbox pinned the data material. A style card with a Sentence dimension, source, annotation, move, avoid, when-not-to-use, before/after pair and deduplicated tags, plus a voice sample, rendered and were pinned to the project. The project page showed `Materials: 1 · links: 0` (the unpinned claim was excluded), the pinned material preview, the style card and voice sample. **Open in Library** set the project filter and the review-queue toggle filtered to the two unverified materials. A live `writing_workbench` project-scoped `state` call returned only the pinned data material, its source, the pinned style card and voice sample; the unpinned claim was absent. All temporary records were removed through the Store afterward; the real library is empty again and the pre-existing rules, candidates and history were unchanged. Host tests cover the model-tool boundary in both directions: unscoped `state` returns an empty library, Library saves require a live `projectId`, and an `id` from another project (or an archived project) is rejected without changing it.
+- Follow-up live GUI check of the previously unexercised paths (same DSH desktop install and workbench root, 2026-12-26): with 87 seeded materials the concept map exposed exactly 80 `AXButton` nodes, showed the “Showing the first 80 matching materials” notice, and the material list still rendered all matching rows; the nodes are now controls under the named map group rather than one image. Prefilled edit modals were opened and saved for a material (title/body/tags/note), a source (author/type/note), a style card (title/annotation/move/before/after) and a voice sample (title/excerpt/note/tags); each change was visible after saving. Project pin checkboxes were unchecked for a material, a style card and a voice sample and displayed unchecked. The remove-link, delete-material, delete-source, delete-style-card and delete-voice-sample actions each opened a native confirmation dialog with the expected text; confirming removed the relation/record. Source deletion cleared `sourceId` on the remaining material; the counters ended at 86 materials, 0 links, 0 sources, 0 style cards and 0 voice samples. The real state was then restored from the pre-test backup: revision 44, empty Library, 2 project records (one tombstone), 6 rules, 3 candidates and 30 history entries, exactly as before the check. The live workbench was reloaded and the Library confirmed empty.
 - Disposable-project verification: a sample article was reviewed through the Review button. The skill wrote a review report, did not change `article.md`, proposed three candidates, left the existing candidate untouched, and stopped for the user's selection. One candidate was confirmed through the Evolution UI (rule appeared in Rules), then revoked through the Rules UI. `prepare-wechat` was called on the same fixture and produced `article.md`, `meta.json`, `images.json` and `handoff.md`; the fixture directory was removed and the pre-test state file restored.
 - md.doocs.org check: the full article was imported in headless Chrome via File → Import → Markdown → Web URL from a local HTTP server. The preview rendered headings, tables, code blocks and four images (all `naturalWidth` > 0) with no console errors. This used absolute local image URLs; the relative-image upload flow and an actual published WeChat draft were not verified by this run. Screenshot: `docs/verification/md-doocs-import.png`.
 - Not yet verified: intended relative-image upload behavior in md.doocs.org and a real published WeChat draft; the user's own answers to the BRIEF confirmation questions.
