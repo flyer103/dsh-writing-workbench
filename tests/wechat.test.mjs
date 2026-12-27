@@ -4,7 +4,7 @@ import { mkdtemp, rm, mkdir, writeFile, readFile, access } from 'node:fs/promise
 import os from 'node:os'
 import path from 'node:path'
 import { WorkbenchStore } from '../lib/store.js'
-import { prepareWechatPack, rewriteImagePaths } from '../lib/wechat.js'
+import { prepareWechatPack, readWechatPack, rewriteImagePaths } from '../lib/wechat.js'
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-writing-wechat-'))
@@ -68,6 +68,22 @@ test('prepareWechatPack creates a safe handoff pack without touching source', as
   const handoff = await readFile(path.join(packDir, 'handoff.md'), 'utf8')
   assert.match(handoff, /md\.doocs\.org/)
   assert.match(handoff, /缺失/)
+  assert.match(handoff, /微信发布包/)
+  assert.match(handoff, /复制富文本/)
+  const preview = await readWechatPack(store, { projectId: project.id })
+  assert.equal(preview.document.available, true)
+  assert.match(preview.document.article, /!\[a\]\(\.\.\/\.\.\/figures\/a\.png\)/)
+  assert.equal(preview.document.meta.title, '公众号标题')
+  assert.equal(preview.document.meta.digest, '摘要')
+  assert.equal(preview.document.meta.author, '作者')
+  assert.equal(preview.document.meta.cover, 'figures/cover.png')
+  assert.equal(preview.document.meta.source, 'https://example.com/article')
+  assert.equal(preview.document.metaReadable, true)
+  assert.equal(preview.document.imagesReadable, true)
+  assert.equal(preview.document.imageCount, 2)
+  assert.equal(preview.document.missingCount, 1)
+  assert.equal(preview.document.images.some((image) => image.exists === false), true)
+  assert.equal('resolved' in preview.document.images[0], false)
 })
 
 test('prepareWechatPack preserves an existing adapted article and meta on refresh', async (t) => {
@@ -98,6 +114,40 @@ test('prepareWechatPack fails when article.md is missing', async (t) => {
     () => prepareWechatPack(store, {}),
     (error) => error.code === 'invalid-input',
   )
+})
+
+test('readWechatPack reports a missing pack, hides absolute image paths and preserves Done on refresh', async (t) => {
+  const { store, project } = await fixture(t)
+  const projectDir = store.projectDir(project.id)
+  const missing = await readWechatPack(store, { projectId: project.id })
+  assert.equal(missing.document.available, false)
+  assert.equal(missing.document.meta.title, 'A study')
+  assert.deepEqual(missing.document.images, [])
+
+  await writeFile(path.join(projectDir, 'article.md'), '# Article\n\nBody.\n', 'utf8')
+  const first = await prepareWechatPack(store, { projectId: project.id })
+  assert.equal(first.project.stage, 'wechat')
+  await store.setProjectStage({ projectId: project.id, stage: 'done' })
+  const before = await store.read()
+  const refreshed = await prepareWechatPack(store, { projectId: project.id })
+  assert.equal(refreshed.project.stage, 'done')
+  assert.equal((await store.read()).revision, before.revision)
+
+  const packDir = path.join(projectDir, 'publish', 'wechat')
+  await writeFile(path.join(packDir, 'meta.json'), 'not json', 'utf8')
+  await writeFile(path.join(packDir, 'images.json'), '{bad', 'utf8')
+  const broken = await readWechatPack(store, { projectId: project.id })
+  assert.equal(broken.document.available, true)
+  assert.equal(broken.document.metaReadable, false)
+  assert.equal(broken.document.meta.title, 'A study')
+  assert.equal(broken.document.imagesReadable, false)
+  assert.equal(broken.document.imageCount, 0)
+  await store.archiveProject({ projectId: project.id })
+  const archived = await readWechatPack(store, { projectId: project.id })
+  assert.equal(archived.document.available, true)
+  assert.match(archived.document.article, /Body\./)
+  await assert.rejects(() => readWechatPack(store, {}), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => readWechatPack(store, { projectId: 'missing' }), (error) => error.code === 'project-not-found')
 })
 
 test('prepareWechatPack rejects archived and deleted projects before writing files', async (t) => {

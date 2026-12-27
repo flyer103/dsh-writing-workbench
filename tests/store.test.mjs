@@ -549,8 +549,17 @@ test('review comments support inline and whole-article targets, AI boundaries an
     () => store.saveReviewComment({ projectId: project.id, id: inline.comment.id, note: 'Not yours.' }, { actor: 'ai' }),
     (error) => error.code === 'invalid-input',
   )
+  const replied = await store.saveReviewComment({ projectId: project.id, id: inline.comment.id, reply: 'I will tighten this.' }, { actor: 'ai' })
+  assert.equal(replied.comment.status, 'open')
+  assert.equal(replied.comment.resolvedBy, null)
+  assert.equal(replied.comment.resolvedAt, null)
+  assert.equal(replied.comment.replies.length, 1)
+  assert.match(replied.comment.replies[0].id, /^reply-/)
+  assert.equal(replied.comment.replies[0].author, 'ai')
+  assert.equal(replied.comment.replies[0].note, 'I will tighten this.')
+  assert.equal((await store.overview(project.id)).projects[0].review.comments.open, 3)
   await assert.rejects(
-    () => store.saveReviewComment({ projectId: project.id, id: inline.comment.id, status: 'resolved' }, { actor: 'ai' }),
+    () => store.saveReviewComment({ projectId: project.id, id: inline.comment.id, commentStatus: 'open' }, { actor: 'ai' }),
     (error) => error.code === 'invalid-input',
   )
   await assert.rejects(
@@ -577,12 +586,45 @@ test('review comments support inline and whole-article targets, AI boundaries an
     () => store.saveReviewComment({ projectId: project.id, target: 'article', note: '   ' }),
     (error) => error.code === 'invalid-input',
   )
-  const resolved = await store.saveReviewComment({ projectId: project.id, id: inline.comment.id, status: 'resolved' })
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId: project.id, target: 'article', note: 'Bad', reply: 'Not allowed' }),
+    (error) => error.code === 'invalid-input',
+  )
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId: project.id, id: inline.comment.id, reply: '   ' }),
+    (error) => error.code === 'invalid-input',
+  )
+  const resolved = await store.saveReviewComment({
+    projectId: project.id, id: inline.comment.id, commentStatus: 'resolved', reply: 'Tightened in the revision.',
+  }, { actor: 'ai' })
   assert.equal(resolved.comment.status, 'resolved')
+  assert.equal(resolved.comment.resolvedBy, 'ai')
+  assert.equal(typeof resolved.comment.resolvedAt, 'string')
+  assert.equal(resolved.comment.replies.length, 2)
+  assert.equal(resolved.comment.replies[1].note, 'Tightened in the revision.')
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId: project.id, id: inline.comment.id, commentStatus: 'open' }, { actor: 'ai' }),
+    (error) => error.code === 'invalid-input',
+  )
+  overview = await store.overview(project.id)
+  assert.deepEqual(overview.projects[0].review.comments, { open: 2, total: 3, available: true })
   const removed = await store.deleteReviewComment({ projectId: project.id, id: whole.comment.id })
   assert.equal(removed.comment.id, whole.comment.id)
   overview = await store.overview(project.id)
   assert.deepEqual(overview.projects[0].review.comments, { open: 1, total: 2, available: true })
+  const humanResolved = await store.saveReviewComment({ projectId: project.id, id: ai.comment.id, status: 'resolved' })
+  assert.equal(humanResolved.comment.resolvedBy, 'user')
+  const reopened = await store.saveReviewComment({ projectId: project.id, id: ai.comment.id, status: 'open' })
+  assert.equal(reopened.comment.status, 'open')
+  assert.equal(reopened.comment.resolvedBy, null)
+  assert.equal(reopened.comment.resolvedAt, null)
+  const repeated = await store.saveReviewComment({ projectId: project.id, id: inline.comment.id, status: 'resolved' })
+  assert.equal(repeated.comment.resolvedBy, 'ai')
+  const reopenedAgain = await store.saveReviewComment({ projectId: project.id, id: inline.comment.id, status: 'open' })
+  assert.equal(reopenedAgain.comment.resolvedBy, null)
+  const reResolved = await store.saveReviewComment({ projectId: project.id, id: inline.comment.id, status: 'resolved' })
+  assert.equal(reResolved.comment.resolvedBy, 'user')
+  assert.equal(reResolved.comment.replies.length, 2)
   const document = await store.articleDocument({ projectId: project.id })
   assert.equal(document.document.comments.length, 2)
 
@@ -595,6 +637,63 @@ test('review comments support inline and whole-article targets, AI boundaries an
     (error) => error.code === 'project-archived',
   )
   assert.equal((await store.articleDocument({ projectId: project.id })).document.article.includes('Title'), true)
+})
+
+test('legacy review comments normalize replies and resolver attribution and reject malformed threads', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'Legacy comments' })
+  const dir = store.projectDir(project.id)
+  await mkdir(path.join(dir, 'reviews'), { recursive: true })
+  await writeFile(path.join(dir, 'article.md'), '# Title\n\nBody.\n', 'utf8')
+  const commentsPath = path.join(dir, 'reviews', 'comments.json')
+  const legacyOpen = {
+    id: 'comment-legacy-open', target: 'article', author: 'user', note: 'Legacy open', status: 'open',
+    createdAt: '2026-12-20T00:00:00.000Z', updatedAt: '2026-12-20T00:00:00.000Z',
+  }
+  const legacyResolved = {
+    id: 'comment-legacy-resolved', target: 'article', author: 'ai', note: 'Legacy resolved', status: 'resolved',
+    createdAt: '2026-12-20T00:00:00.000Z', updatedAt: '2026-12-20T00:00:00.000Z',
+  }
+  await writeFile(commentsPath, JSON.stringify({ version: 1, comments: [legacyOpen, legacyResolved] }), 'utf8')
+  const loaded = await store.articleDocument({ projectId: project.id })
+  assert.equal(loaded.document.comments.length, 2)
+  const [open, resolved] = loaded.document.comments
+  assert.deepEqual(open.replies, [])
+  assert.equal(open.resolvedBy, null)
+  assert.equal(open.resolvedAt, null)
+  assert.equal(resolved.status, 'resolved')
+  assert.deepEqual(resolved.replies, [])
+  assert.equal(resolved.resolvedBy, null)
+  assert.equal(resolved.resolvedAt, null)
+  const replied = await store.saveReviewComment({ projectId: project.id, id: 'comment-legacy-open', reply: 'Reply to legacy.' })
+  assert.equal(replied.comment.replies.length, 1)
+  assert.equal(replied.comment.replies[0].author, 'user')
+  assert.equal(replied.comment.replies[0].note, 'Reply to legacy.')
+  assert.equal(replied.comment.status, 'open')
+  assert.equal((await store.articleDocument({ projectId: project.id })).document.comments[0].replies[0].note, 'Reply to legacy.')
+
+  const reply = { id: 'reply-1', author: 'ai', note: 'A reply.', createdAt: '2026-12-20T01:00:00.000Z' }
+  const malformedCases = [
+    { ...legacyOpen, replies: [{ ...reply, author: 'bot' }] },
+    { ...legacyOpen, replies: [{ ...reply, note: '   ' }] },
+    { ...legacyOpen, replies: [{ ...reply, createdAt: '' }] },
+    { ...legacyOpen, replies: [reply, { ...reply, note: 'Duplicate id.' }] },
+    { ...legacyResolved, resolvedBy: 'bot' },
+  ]
+  for (const malformed of malformedCases) {
+    await writeFile(commentsPath, JSON.stringify({ version: 1, comments: [malformed] }), 'utf8')
+    const malformedDocument = await store.articleDocument({ projectId: project.id })
+    assert.equal(malformedDocument.document.commentsAvailable, false)
+    assert.match(malformedDocument.document.commentsError, /review/)
+  }
+  await writeFile(commentsPath, JSON.stringify({
+    version: 1,
+    comments: [{ ...legacyResolved, status: 'open', resolvedBy: 'ai', resolvedAt: '2026-12-20T01:00:00.000Z' }],
+  }), 'utf8')
+  const normalizedOpen = await store.articleDocument({ projectId: project.id })
+  assert.equal(normalizedOpen.document.comments[0].status, 'open')
+  assert.equal(normalizedOpen.document.comments[0].resolvedBy, null)
+  assert.equal(normalizedOpen.document.comments[0].resolvedAt, null)
 })
 
 test('open review comments block approval, survive approval changes and fail safely when malformed', async (t) => {

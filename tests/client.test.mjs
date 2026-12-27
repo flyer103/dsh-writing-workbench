@@ -135,13 +135,20 @@ test('prompt templates always name the skill and project', () => {
   assert.match(promptFor('review', project), /reviews\/comments\.json/)
   assert.match(promptFor('review', project), /save-review-comment/)
   assert.match(promptFor('review', project), /target: "selection"/)
+  assert.match(promptFor('review', project), /不要回复或解决任何已有批注/)
   assert.match(promptFor('revise', project), /最新审稿报告/)
   assert.match(promptFor('revise', project), /具体修订要求/)
   assert.match(promptFor('revise', project), /不要先改正文/)
   assert.match(promptFor('revise', project), /回应表/)
   assert.match(promptFor('revise', project), /未解决的批注/)
-  assert.match(promptFor('revise', project), /不要创建、修改、删除或解决任何批注/)
+  assert.match(promptFor('revise', project), /commentStatus: "resolved"/)
+  assert.match(promptFor('revise', project), /已实际改正文并解决该批注/)
+  assert.match(promptFor('revise', project), /传 id 和 reply 说明理由，但不要传 commentStatus/)
+  assert.match(promptFor('revise', project), /不要创建或删除批注/)
   assert.match(promptFor('wechat', project), /publish\/wechat\//)
+  assert.match(promptFor('wechat', project), /微信发布包/)
+  assert.match(promptFor('wechat', project), /本地预览/)
+  assert.match(promptFor('wechat', project), /md\.doocs\.org 仅作为可选备选/)
   for (const kind of ['extract-style', 'extract-library']) {
     const prompt = promptFor(kind, project)
     assert.match(prompt, /writing-workbench skill/)
@@ -184,6 +191,20 @@ test('prompt templates always name the skill and project', () => {
   assert.match(globalLibrary, /不要引用任何项目记录/)
   assert.match(globalLibrary, /inbox\/unverified/)
   assert.equal(exportsObject.__internals.formatDate('not a date'), '')
+})
+
+test('wechat preview resolves local images inside the project and keeps remote URLs', () => {
+  const wechatImageUrl = loadBundle().__internals.wechatImageUrl
+  const asset = '/writing-workbench/api/asset?projectId=p&path='
+  assert.equal(wechatImageUrl('p', '../../figures/a.png'), asset + 'figures%2Fa.png')
+  assert.equal(wechatImageUrl('p', './images/a.png'), asset + 'publish%2Fwechat%2Fimages%2Fa.png')
+  assert.equal(wechatImageUrl('p', '../images/a.png'), asset + 'publish%2Fimages%2Fa.png')
+  assert.equal(wechatImageUrl('p', 'images/a%20b.png?raw=1'), asset + 'publish%2Fwechat%2Fimages%2Fa%20b.png')
+  assert.equal(wechatImageUrl('p', 'https://example.com/a.png'), 'https://example.com/a.png')
+  assert.equal(wechatImageUrl('p', '//example.com/a.png'), '')
+  assert.equal(wechatImageUrl('p', 'javascript:alert(1)'), '')
+  assert.equal(wechatImageUrl('p', '/etc/passwd'), '')
+  assert.equal(wechatImageUrl('p', '../../../../etc/passwd'), '')
 })
 
 test('partitionProjects separates archived projects from active ones', () => {

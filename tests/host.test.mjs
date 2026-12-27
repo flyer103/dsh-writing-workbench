@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { WorkbenchStore, defaultRoot } from '../lib/store.js'
 import { apply, buildTool, performAction, saveRootSettings } from '../lib/index.js'
+import { prepareWechatPack } from '../lib/wechat.js'
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-writing-workbench-host-'))
@@ -517,6 +518,8 @@ test('review comment actions enforce author and approval boundaries', async (t) 
   assert.equal(tool.parameters.properties.action.enum.includes('save-review-comment'), true)
   assert.equal(tool.parameters.properties.action.enum.includes('delete-review-comment'), false)
   assert.deepEqual(tool.parameters.properties.target.enum, ['selection', 'article'])
+  assert.equal(tool.parameters.properties.reply.type, 'string')
+  assert.deepEqual(tool.parameters.properties.commentStatus.enum, ['resolved'])
   await assert.rejects(
     () => tool.execute({ action: 'delete-review-comment', projectId, id: human.comment.id }),
     (error) => error.code === 'unknown-action',
@@ -533,16 +536,39 @@ test('review comment actions enforce author and approval boundaries', async (t) 
     () => tool.execute({ action: 'save-review-comment', projectId, id: human.comment.id, note: 'Overwrite human' }),
     (error) => error.code === 'invalid-input',
   )
+  const replied = await tool.execute({ action: 'save-review-comment', projectId, id: human.comment.id, reply: 'I will reword the claim.' })
+  assert.equal(replied.comment.status, 'open')
+  assert.equal(replied.comment.resolvedBy, null)
+  assert.equal(replied.comment.replies.length, 1)
+  assert.equal(replied.comment.replies[0].author, 'ai')
+  assert.equal(replied.comment.replies[0].note, 'I will reword the claim.')
+  const replyState = await performAction(store, { action: 'state', projectId })
+  assert.equal(replyState.state.projects[0].review.comments.open, 3)
   await assert.rejects(
-    () => tool.execute({ action: 'save-review-comment', projectId, id: ai.comment.id, status: 'resolved' }),
+    () => performAction(store, { action: 'approve-review', projectId }),
+    (error) => error.code === 'review-not-ready',
+  )
+  const resolved = await tool.execute({ action: 'save-review-comment', projectId, id: human.comment.id, commentStatus: 'resolved', reply: 'Reworded.' })
+  assert.equal(resolved.comment.status, 'resolved')
+  assert.equal(resolved.comment.resolvedBy, 'ai')
+  assert.equal(typeof resolved.comment.resolvedAt, 'string')
+  assert.equal(resolved.comment.replies.length, 2)
+  assert.equal(resolved.comment.replies[1].note, 'Reworded.')
+  await assert.rejects(
+    () => tool.execute({ action: 'save-review-comment', projectId, id: human.comment.id, commentStatus: 'open' }),
     (error) => error.code === 'invalid-input',
   )
   await assert.rejects(
     () => performAction(store, { action: 'approve-review', projectId }),
     (error) => error.code === 'review-not-ready',
   )
-  const resolved = await performAction(store, { action: 'save-review-comment', projectId, id: human.comment.id, status: 'resolved' })
-  assert.equal(resolved.comment.status, 'resolved')
+  const reopened = await performAction(store, { action: 'save-review-comment', projectId, id: human.comment.id, status: 'open' })
+  assert.equal(reopened.comment.status, 'open')
+  assert.equal(reopened.comment.resolvedBy, null)
+  assert.equal(reopened.comment.resolvedAt, null)
+  assert.equal(reopened.comment.replies.length, 2)
+  const resolvedByUser = await performAction(store, { action: 'save-review-comment', projectId, id: human.comment.id, status: 'resolved' })
+  assert.equal(resolvedByUser.comment.resolvedBy, 'user')
   const removed = await performAction(store, { action: 'delete-review-comment', projectId, id: ai.comment.id })
   assert.equal(removed.comment.id, ai.comment.id)
   const state = await performAction(store, { action: 'state', projectId })
@@ -575,8 +601,10 @@ test('document and asset routes serve project files without allowing path escape
   apply(ctx, { root })
   const documentRoute = routes.find((route) => route.path === '/writing-workbench/api/document')
   const assetRoute = routes.find((route) => route.path === '/writing-workbench/api/asset')
+  const wechatRoute = routes.find((route) => route.path === '/writing-workbench/api/wechat')
   assert.ok(documentRoute)
   assert.ok(assetRoute)
+  assert.ok(wechatRoute)
   async function invoke(route, method, url) {
     let status
     let headers = {}
@@ -625,6 +653,23 @@ test('document and asset routes serve project files without allowing path escape
   assert.equal(missing.body.code, 'asset-not-found')
   const wrongAssetMethod = await invoke(assetRoute, 'POST', '/writing-workbench/api/asset?' + query + '&path=figures%2Fpic.png')
   assert.equal(wrongAssetMethod.status, 405)
+  const noPack = await invoke(wechatRoute, 'GET', '/writing-workbench/api/wechat?' + query)
+  assert.equal(noPack.status, 200)
+  assert.equal(noPack.body.document.available, false)
+  await prepareWechatPack(store, { projectId: project.id, title: 'Pack title', digest: 'Pack digest' })
+  const pack = await invoke(wechatRoute, 'GET', '/writing-workbench/api/wechat?' + query)
+  assert.equal(pack.status, 200)
+  assert.equal(pack.body.document.available, true)
+  assert.match(pack.body.document.article, /Body\./)
+  assert.equal(pack.body.document.meta.title, 'Pack title')
+  assert.equal(pack.body.document.meta.digest, 'Pack digest')
+  assert.equal(pack.body.document.metaReadable, true)
+  assert.equal(pack.body.document.imagesReadable, true)
+  assert.equal(pack.body.document.images.some((image) => 'resolved' in image), false)
+  const wrongWechatMethod = await invoke(wechatRoute, 'POST', '/writing-workbench/api/wechat?' + query)
+  assert.equal(wrongWechatMethod.status, 405)
+  const missingProject = await invoke(wechatRoute, 'GET', '/writing-workbench/api/wechat?projectId=missing')
+  assert.equal(missingProject.status, 404)
 })
 
 test('readJson rejects oversized and malformed bodies', async (t) => {
@@ -711,7 +756,7 @@ test('host apply registers routes, the skill, and the tool through optional serv
     },
   }
   apply(ctx, { root })
-  assert.deepEqual(routes.map((route) => route.path), ['/writing-workbench/api/state', '/writing-workbench/api/action', '/writing-workbench/api/settings', '/writing-workbench/api/document', '/writing-workbench/api/asset'])
+  assert.deepEqual(routes.map((route) => route.path), ['/writing-workbench/api/state', '/writing-workbench/api/action', '/writing-workbench/api/settings', '/writing-workbench/api/document', '/writing-workbench/api/asset', '/writing-workbench/api/wechat'])
   assert.equal(skills.length, 1)
   assert.equal(skills[0].name, 'writing-workbench')
   assert.match(skills[0].content, /writing_workbench/)
