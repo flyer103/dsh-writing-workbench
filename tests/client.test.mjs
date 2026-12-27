@@ -132,10 +132,15 @@ test('prompt templates always name the skill and project', () => {
   assert.match(promptFor('review', project), /先不改正文/)
   assert.match(promptFor('review', project), /Review rubric/)
   assert.match(promptFor('review', project), /Library/)
+  assert.match(promptFor('review', project), /reviews\/comments\.json/)
+  assert.match(promptFor('review', project), /save-review-comment/)
+  assert.match(promptFor('review', project), /target: "selection"/)
   assert.match(promptFor('revise', project), /最新审稿报告/)
   assert.match(promptFor('revise', project), /具体修订要求/)
   assert.match(promptFor('revise', project), /不要先改正文/)
   assert.match(promptFor('revise', project), /回应表/)
+  assert.match(promptFor('revise', project), /未解决的批注/)
+  assert.match(promptFor('revise', project), /不要创建、修改、删除或解决任何批注/)
   assert.match(promptFor('wechat', project), /publish\/wechat\//)
   for (const kind of ['extract-style', 'extract-library']) {
     const prompt = promptFor(kind, project)
@@ -262,6 +267,142 @@ test('voice samples group by register in stable order and map missing/unknown re
   assert.deepEqual(groups.map((group) => group.samples.map((sample) => sample.id)), [['v2'], ['v3'], ['v1'], ['v4', 'v5', 'v6']])
   assert.deepEqual(groupVoiceSamplesByRegister([]), [])
   assert.deepEqual(groupVoiceSamplesByRegister([null, 'bad']), [])
+})
+
+test('review document parsing renders Markdown as plain text while keeping block offsets', () => {
+  const internals = loadBundle().__internals
+  const markdown = [
+    '# Article **Title**',
+    '',
+    'First paragraph with **bold** and `inline` and a [link](https://example.test/link).',
+    '',
+    'Second paragraph.',
+    '',
+    '> A quoted line.',
+    '',
+    '- Item one with **bold**',
+    '- Item two',
+    '',
+    '1. First',
+    '2. Second',
+    '',
+    '| Name | Value |',
+    '| --- | ---: |',
+    '| Alpha | 1 |',
+    '| Beta | 2 |',
+    '',
+    '```js',
+    'const x = 1;',
+    '```',
+    '',
+    '![Figure one](figures/one.png)',
+    '',
+    '[^1]: A **note** with [source](https://example.test/source).',
+  ].join('\n')
+  const document = internals.parseReviewDocument(markdown)
+  const kinds = document.nodes.map((node) => node.type)
+  assert.deepEqual(kinds, ['heading', 'paragraph', 'paragraph', 'quote', 'list', 'list', 'table', 'code', 'image', 'paragraph'])
+  assert.equal(document.nodes[0].block.text, 'Article Title')
+  assert.equal(document.nodes[1].block.text, 'First paragraph with bold and inline and a link.')
+  assert.equal(document.nodes[2].block.text, 'Second paragraph.')
+  assert.equal(document.nodes[3].block.text, 'A quoted line.')
+  assert.deepEqual(document.nodes[4].items.map((item) => item.text), ['Item one with bold', 'Item two'])
+  assert.deepEqual(document.nodes[5].items.map((item) => item.text), ['First', 'Second'])
+  assert.equal(document.nodes[6].rows.length, 3)
+  assert.deepEqual(document.nodes[6].rows[0].cells.map((cell) => cell.text), ['Name', 'Value'])
+  assert.deepEqual(document.nodes[6].rows[2].cells.map((cell) => cell.text), ['Beta', '2'])
+  assert.equal(document.nodes[6].rows[0].cells[1].align, 'right')
+  assert.equal(document.nodes[7].block.text, 'const x = 1;')
+  assert.equal(document.nodes[8].alt, 'Figure one')
+  assert.equal(document.nodes[8].src, 'figures/one.png')
+  assert.equal(document.nodes[9].footnote, true)
+  assert.equal(document.nodes[9].block.text, '[^1]: A note with source.')
+  const bold = document.nodes[1].block.segments.find((segment) => segment.bold)
+  assert.equal(bold.text, 'bold')
+  const code = document.nodes[1].block.segments.find((segment) => segment.code)
+  assert.equal(code.text, 'inline')
+  const link = document.nodes[1].block.segments.find((segment) => segment.href)
+  assert.equal(link.text, 'link')
+  assert.equal(link.href, 'https://example.test/link')
+  for (const block of document.blocks) {
+    assert.equal(document.plainText.slice(block.start, block.end), block.text)
+    if (block.segments) assert.equal(block.segments.map((segment) => segment.text).join(''), block.text)
+  }
+  assert.equal(internals.parseReviewDocument('').plainText, '')
+})
+
+test('review comment anchors relocate by quote and context and fall back to Markdown-stripped text', () => {
+  const internals = loadBundle().__internals
+  const document = internals.parseReviewDocument([
+    'One. Repeat me.',
+    '',
+    'Two. Repeat me.',
+    '',
+    'Third **strong** and [link](https://example.test/x).',
+  ].join('\n'))
+  const first = internals.locateReviewComment({ target: 'selection', quote: 'Repeat me.' }, document.plainText)
+  assert.equal(first.located, true)
+  assert.equal(document.plainText.slice(first.start, first.end), 'Repeat me.')
+  const second = internals.locateReviewComment({ target: 'selection', quote: 'Repeat me.', prefix: 'Two. ' }, document.plainText)
+  assert.equal(second.start, document.plainText.indexOf('Repeat me.', 10))
+  const byStart = internals.locateReviewComment({ target: 'selection', quote: 'Repeat me.', start: second.start }, document.plainText)
+  assert.equal(byStart.start, second.start)
+  const fallback = internals.locateReviewComment({ target: 'selection', quote: '**strong**' }, document.plainText)
+  assert.equal(fallback.located, true)
+  assert.equal(document.plainText.slice(fallback.start, fallback.end), 'strong')
+  const rawLink = internals.locateReviewComment({ target: 'selection', quote: '[link](https://example.test/x)' }, document.plainText)
+  assert.equal(rawLink.located, true)
+  assert.equal(document.plainText.slice(rawLink.start, rawLink.end), 'link')
+  const missing = internals.locateReviewComment({ target: 'selection', quote: 'Not in the article.' }, document.plainText)
+  assert.deepEqual(missing, { located: false, start: null, end: null })
+  const whole = internals.locateReviewComment({ target: 'article' }, document.plainText)
+  assert.deepEqual(whole, { located: true, start: null, end: null })
+  const resolved = internals.resolveReviewComments([
+    { id: 'c1', target: 'selection', quote: 'Repeat me.', prefix: 'Two. ', status: 'open' },
+    { id: 'c2', target: 'selection', quote: 'Missing text.', status: 'open' },
+    { id: 'c3', target: 'article', status: 'open' },
+  ], document.plainText)
+  assert.equal(resolved[0].located, true)
+  assert.equal(resolved[1].located, false)
+  assert.equal(resolved[2].located, true)
+  const targetBlock = document.blocks.find((block) => block.type === 'paragraph' && block.text === 'Two. Repeat me.')
+  const ranges = internals.reviewRangesForBlock(targetBlock, resolved)
+  assert.equal(ranges.length, 1)
+  assert.equal(ranges[0].id, 'c1')
+  assert.equal(ranges[0].status, 'open')
+  assert.equal(ranges[0].start, targetBlock.text.indexOf('Repeat me.'))
+  const resolvedOnly = [{ ...resolved[0], comment: { ...resolved[0].comment, status: 'resolved' } }]
+  assert.deepEqual(internals.reviewRangesForBlock(targetBlock, resolvedOnly), [])
+  const resolvedRanges = internals.reviewRangesForBlock(targetBlock, resolvedOnly, 'resolved')
+  assert.equal(resolvedRanges.length, 1)
+  assert.equal(resolvedRanges[0].id, 'c1')
+  assert.equal(resolvedRanges[0].status, 'resolved')
+  assert.equal(resolvedRanges[0].start, targetBlock.text.indexOf('Repeat me.'))
+  assert.deepEqual(internals.reviewRangesForBlock(targetBlock, resolved, 'resolved'), [])
+})
+
+test('review comment counts separate open and resolved comments', () => {
+  const reviewCommentCounts = loadBundle().__internals.reviewCommentCounts
+  assert.deepEqual(reviewCommentCounts([
+    { id: 'c1', status: 'open' },
+    { id: 'c2', status: 'resolved' },
+    { id: 'c3', status: 'open' },
+    { id: 'c4', status: 'other' },
+    null,
+  ]), { open: 2, resolved: 1, total: 3 })
+  assert.deepEqual(reviewCommentCounts([]), { open: 0, resolved: 0, total: 0 })
+  assert.deepEqual(reviewCommentCounts(undefined), { open: 0, resolved: 0, total: 0 })
+})
+
+test('review image URLs use the asset route only for local project images', () => {
+  const reviewImageUrl = loadBundle().__internals.reviewImageUrl
+  assert.equal(reviewImageUrl('p1', 'figures/one.png'), '/writing-workbench/api/asset?projectId=p1&path=figures%2Fone.png')
+  assert.equal(reviewImageUrl('p1', './figures/one.png'), '/writing-workbench/api/asset?projectId=p1&path=figures%2Fone.png')
+  assert.equal(reviewImageUrl('p1', 'https://example.test/one.png'), 'https://example.test/one.png')
+  assert.equal(reviewImageUrl('p1', '/absolute/one.png'), '')
+  assert.equal(reviewImageUrl('p1', '../one.png'), '')
+  assert.equal(reviewImageUrl('p1', 'javascript:alert(1)'), '')
+  assert.equal(reviewImageUrl('p1', ''), '')
 })
 
 test('project sources combine direct pins with pinned material references', () => {

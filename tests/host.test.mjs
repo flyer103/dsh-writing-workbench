@@ -498,6 +498,135 @@ test('approve-review is HTTP-only and approves the reviewed article', async (t) 
   assert.equal(approved.state.history.at(-1).kind, 'review-approved')
 })
 
+test('review comment actions enforce author and approval boundaries', async (t) => {
+  const store = await fixture(t)
+  const created = await performAction(store, { action: 'create-project', title: 'Comment API' })
+  const projectId = created.project.id
+  const dir = store.projectDir(projectId)
+  await mkdir(path.join(dir, 'reviews'), { recursive: true })
+  await writeFile(path.join(dir, 'article.md'), '# Article\n\nA claim.\n', 'utf8')
+  const reviewPath = path.join(dir, 'reviews', '2026-12-21-review.md')
+  await writeFile(reviewPath, '# Review\n', 'utf8')
+  const human = await performAction(store, {
+    action: 'save-review-comment', projectId, target: 'selection', quote: 'A claim.', note: 'Human note',
+  })
+  assert.equal(human.comment.author, 'user')
+  assert.equal(human.comment.status, 'open')
+  assert.equal(human.state.projects[0].review.comments.open, 1)
+  const tool = buildTool(store)
+  assert.equal(tool.parameters.properties.action.enum.includes('save-review-comment'), true)
+  assert.equal(tool.parameters.properties.action.enum.includes('delete-review-comment'), false)
+  assert.deepEqual(tool.parameters.properties.target.enum, ['selection', 'article'])
+  await assert.rejects(
+    () => tool.execute({ action: 'delete-review-comment', projectId, id: human.comment.id }),
+    (error) => error.code === 'unknown-action',
+  )
+  const ai = await tool.execute({ action: 'save-review-comment', projectId, target: 'article', note: 'AI overview' })
+  assert.equal(ai.comment.author, 'ai')
+  assert.equal('state' in ai, false)
+  const aiInline = await tool.execute({ action: 'save-review-comment', projectId, target: 'selection', quote: 'A claim.', note: 'AI inline' })
+  assert.equal(aiInline.comment.author, 'ai')
+  assert.equal(aiInline.comment.start, null)
+  const edited = await tool.execute({ action: 'save-review-comment', projectId, id: aiInline.comment.id, note: 'AI inline edited' })
+  assert.equal(edited.comment.note, 'AI inline edited')
+  await assert.rejects(
+    () => tool.execute({ action: 'save-review-comment', projectId, id: human.comment.id, note: 'Overwrite human' }),
+    (error) => error.code === 'invalid-input',
+  )
+  await assert.rejects(
+    () => tool.execute({ action: 'save-review-comment', projectId, id: ai.comment.id, status: 'resolved' }),
+    (error) => error.code === 'invalid-input',
+  )
+  await assert.rejects(
+    () => performAction(store, { action: 'approve-review', projectId }),
+    (error) => error.code === 'review-not-ready',
+  )
+  const resolved = await performAction(store, { action: 'save-review-comment', projectId, id: human.comment.id, status: 'resolved' })
+  assert.equal(resolved.comment.status, 'resolved')
+  const removed = await performAction(store, { action: 'delete-review-comment', projectId, id: ai.comment.id })
+  assert.equal(removed.comment.id, ai.comment.id)
+  const state = await performAction(store, { action: 'state', projectId })
+  assert.equal(state.state.projects[0].review.comments.open, 1)
+})
+
+test('document and asset routes serve project files without allowing path escapes', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-writing-workbench-document-route-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new WorkbenchStore(root)
+  const { project } = await store.createProject({ title: 'Reader route' })
+  const dir = store.projectDir(project.id)
+  await mkdir(path.join(dir, 'figures'), { recursive: true })
+  await writeFile(path.join(dir, 'article.md'), '# Article\n\nBody.\n', 'utf8')
+  const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  await writeFile(path.join(dir, 'figures', 'pic.png'), image)
+  await store.saveReviewComment({ projectId: project.id, target: 'article', note: 'Route note' })
+  const routes = []
+  const ctx = {
+    logger: { warn() {} },
+    effect(fn) {
+      const dispose = fn()
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+    get(name) {
+      if (name === 'webServer') return { register(route) { routes.push(route); return () => {} } }
+      return undefined
+    },
+  }
+  apply(ctx, { root })
+  const documentRoute = routes.find((route) => route.path === '/writing-workbench/api/document')
+  const assetRoute = routes.find((route) => route.path === '/writing-workbench/api/asset')
+  assert.ok(documentRoute)
+  assert.ok(assetRoute)
+  async function invoke(route, method, url) {
+    let status
+    let headers = {}
+    const chunks = []
+    const res = {
+      writeHead(code, values) {
+        status = code
+        headers = values || {}
+      },
+      end(data) {
+        if (data !== undefined) chunks.push(Buffer.isBuffer(data) ? data : Buffer.from(String(data)))
+      },
+    }
+    await route.handler({ method, url }, res)
+    const raw = Buffer.concat(chunks)
+    let body = null
+    if (String(headers['content-type'] || '').startsWith('application/json')) {
+      try {
+        body = JSON.parse(raw.toString('utf8'))
+      } catch {
+        body = null
+      }
+    }
+    return { status, headers, raw, body }
+  }
+  const query = 'projectId=' + encodeURIComponent(project.id)
+  const document = await invoke(documentRoute, 'GET', '/writing-workbench/api/document?' + query)
+  assert.equal(document.status, 200)
+  assert.equal(document.body.ok, true)
+  assert.match(document.body.document.article, /Body\./)
+  assert.equal(document.body.document.comments.length, 1)
+  assert.equal(document.body.document.commentsAvailable, true)
+  const wrongDocumentMethod = await invoke(documentRoute, 'POST', '/writing-workbench/api/document?' + query)
+  assert.equal(wrongDocumentMethod.status, 405)
+  const asset = await invoke(assetRoute, 'GET', '/writing-workbench/api/asset?' + query + '&path=figures%2Fpic.png')
+  assert.equal(asset.status, 200)
+  assert.equal(asset.headers['content-type'], 'image/png')
+  assert.equal(asset.headers['cache-control'], 'no-store')
+  assert.equal(asset.headers['x-content-type-options'], 'nosniff')
+  assert.deepEqual(asset.raw, image)
+  const traversal = await invoke(assetRoute, 'GET', '/writing-workbench/api/asset?' + query + '&path=..%2Fstate.json')
+  assert.equal(traversal.status, 400)
+  assert.equal(traversal.body.code, 'invalid-input')
+  const missing = await invoke(assetRoute, 'GET', '/writing-workbench/api/asset?' + query + '&path=figures%2Fmissing.png')
+  assert.equal(missing.status, 404)
+  assert.equal(missing.body.code, 'asset-not-found')
+  const wrongAssetMethod = await invoke(assetRoute, 'POST', '/writing-workbench/api/asset?' + query + '&path=figures%2Fpic.png')
+  assert.equal(wrongAssetMethod.status, 405)
+})
+
 test('readJson rejects oversized and malformed bodies', async (t) => {
   const { readJson } = await import('../lib/index.js').then((module) => module.__internals)
   const { Readable } = await import('node:stream')
@@ -582,10 +711,12 @@ test('host apply registers routes, the skill, and the tool through optional serv
     },
   }
   apply(ctx, { root })
-  assert.deepEqual(routes.map((route) => route.path), ['/writing-workbench/api/state', '/writing-workbench/api/action', '/writing-workbench/api/settings'])
+  assert.deepEqual(routes.map((route) => route.path), ['/writing-workbench/api/state', '/writing-workbench/api/action', '/writing-workbench/api/settings', '/writing-workbench/api/document', '/writing-workbench/api/asset'])
   assert.equal(skills.length, 1)
   assert.equal(skills[0].name, 'writing-workbench')
   assert.match(skills[0].content, /writing_workbench/)
+  assert.match(skills[0].content, /reviews\/comments\.json/)
+  assert.match(skills[0].content, /save-review-comment/)
   assert.deepEqual(tools.map((tool) => tool.name).sort(), ['writing_audit', 'writing_workbench'])
   assert.equal(effects.some((entry) => String(entry.label).includes('skill')), true)
 })

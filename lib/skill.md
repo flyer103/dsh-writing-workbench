@@ -21,7 +21,7 @@ A project lives under `<root>/projects/<project-id>/`:
 - `sources/` — evidence, source links, counterexamples, known gaps.
 - `OUTLINE.md` — section-level core claims and evidence locations.
 - `article.md` — the only canonical article text.
-- `reviews/` — dated review reports.
+- `reviews/` — dated review reports (`*.md`) and `reviews/comments.json`, the author- and AI-authored review comments.
 - `publish/wechat/` — the WeChat publish pack only (never the source of truth).
 
 Missing files mean the stage has not been reached; do not create empty placeholders just to look complete.
@@ -35,8 +35,8 @@ Stages: `brief` → `research` → `outline` → `draft` → `review` → `revis
 - **research**: start from the pinned library and the project's `sources/`; collect evidence, counterexamples and open questions. A directly pinned source is research material to inspect even before any material is extracted. For each reusable item, save a source and a material with its concept form, confidence and status, then link it to other materials where the relation matters (`supports`, `qualifies`, `contradicts`, etc.). Materials with status `inbox` or confidence `single-source` / `unverified` / `disputed` form the verification queue; review them before relying on them. Be explicit about gaps. Do not treat a search result or AI recollection as proof. Write current-article notes under `sources/`; use the global Library for reusable evidence.
 - **outline**: give every section a claim, the reader question it answers, its evidence material ids or source locations, an example, and the strongest counter-point. Use `idea` materials for the load-bearing claims when a claim–evidence map is useful. Write `OUTLINE.md` after the user picks or confirms a direction. Mark unsupported sections as open research, not as finished.
 - **draft**: write `article.md`, preferably one section per turn; continue on “继续写”. Follow the project's style card and voice sample, keep the author's own claims and first-hand material attached to their source, and leave `[TODO]`, `[CITE]` or `[CHECK]` markers instead of inventing. Keep the outline honest when the argument changes.
-- **review**: do not edit the article during review. Read pinned materials and style references first. Write a dated report under `reviews/` using the review rubric below and return the most important findings. Use `article` / `project` scope where appropriate; wait for the user to select findings before revising. Once a report exists, the project page's **Revise** action starts this follow-up.
-- **revise**: read the current article, the latest review report and the pinned style references. Follow the user's specific revision request when they gave one (they can request a revision directly, with no review report); otherwise, if a report exists and they have not selected findings yet, list its findings and wait before editing. Change only the selected sections or claims. Record what happened to each selected finding and what remains. Make global structure/evidence changes before sentence polish.
+- **review**: do not edit the article during review. Read pinned materials and style references first. Read `reviews/comments.json` if it exists so you do not duplicate open comments. Write a dated report under `reviews/` using the review rubric below and return the most important findings. Also create AI comments with `save-review-comment` as described under **Review comments** below. Use `article` / `project` scope where appropriate; wait for the user to select findings before revising. Once a report exists, the project page's **Revise** action starts this follow-up.
+- **revise**: read the current article, the latest review report, `reviews/comments.json` if it exists, and the pinned style references. Follow the user's specific revision request when they gave one (they can request a revision directly, with no review report). Unresolved comments from the author or AI are already specific, selected revision requests: address each of them and respond to it. Only when there is no specific request and no open comment should you list the report's findings and wait before editing. Change only the selected sections or claims. Record what happened to each selected finding or comment and what remains. Make global structure/evidence changes before sentence polish.
 - **wechat**: see the WeChat section below.
 - Use `writing_workbench` `set-stage` when the project genuinely enters a stage, and keep `nextAction` concrete.
 
@@ -53,6 +53,15 @@ The workbench-level Library is where reusable evidence and style references live
 - `save-voice-sample` — `projectId` (required through the tool), `title`, `excerpt`, optional `note`, `register`, `tags`. `register` is one of `conversational`, `reflective`, `explaining`, `argumentative`, `narrative`, `other` (default `other`). This is the author's own voice, not an imitation of a named writer. Pass `id` to update an already pinned sample; a new sample is pinned automatically.
 
 The workbench UI can pin an existing global record directly, unpin, delete and unlink; those standalone operations are not exposed to the model. A source can be pinned directly from its Library row, and the author can also curate global records there. To make new evidence available to the project, save it with `projectId`. When you save a material, use short excerpts and a source location; never store a whole article. Mark a claim `unverified` or `single-source` rather than pretending certainty. If a source is a link you have not actually opened and checked, do not record it as verified.
+
+### Review comments
+
+`reviews/comments.json` holds the project's review comments: selection comments bound to a passage and whole-article comments. The file is owned by the workbench. Read it with normal file tools, but never create, edit, delete or resolve it directly; use `save-review-comment` to add or update AI comments. The author resolves and deletes comments in the workbench.
+
+- `save-review-comment` — `projectId` (required through the tool), `target`: `selection` or `article`, `note`: the comment text. A `selection` comment also needs `quote`: the exact plain text from `article.md` as it appears in the rendered article, with Markdown markers removed (`**`, backticks, link URLs, list markers) and no ellipses or paraphrasing. Optional `prefix` and `suffix` (up to 200 characters immediately before and after the quote) help disambiguate repeated wording. A whole-article comment must not send an anchor. Pass `id` only to update the `note` of your own AI-authored comment; anchors cannot be changed.
+- Only the model tool may create `author: "ai"` comments. It cannot edit or delete author comments, change any comment's `status`, or delete any comment. Only the author resolves/reopens and deletes comments through the workbench.
+- During **review**, create a small set of high-value AI annotations: one `selection` comment for each blocking or major finding that lands on a specific passage, using a unique, exact quote; prefer at most 8 new selection comments, and put the full reasoning in the `reviews/` report. Add at most one `article` comment summarizing the overall assessment. Do not annotate every sentence, do not duplicate an open comment, and do not create comments for minor issues that the report already covers. Tell the author how many comments you created and that they can read, resolve or delete them in the workbench reader.
+- During **revise**, do not create, edit, delete or resolve comments. Open comments are the author's selected revision requests: answer each in the response table (accepted / declined / deferred, reason, change location) and respect that some comments may point to text that has already changed during revision.
 
 ### AI extraction drafts
 
@@ -89,9 +98,10 @@ When revising after a review, reply with a compact response table: finding, deci
 
 ## Review loop
 
-- Review and revision form a loop: review → user selects findings (or requests their own revision) → revise → review again, until the user approves the reviewed article.
+- Review and revision form a loop: review → user selects findings or writes comments (or requests their own revision) → revise → review again, until the user approves the reviewed article.
 - Approval is explicit and belongs to the user: only the workbench UI's **Approve** button records `approve-review`. The `writing_workbench` tool does not expose it; never claim an article passed or set an approved state yourself. Ask the user to review and approve in the workbench.
 - Any change to `article.md`, including direct edits or a user-requested revision outside a review round, invalidates a previous approval and makes the project need re-review. Do not rely on an old approval after editing the article.
+- Open review comments (author's or AI's) also keep the project from approved status and block approval until the author resolves or deletes them. Never resolve comments on the author's behalf or decide that all findings have been addressed.
 
 ## Archive and delete
 
@@ -163,6 +173,7 @@ Only when the user asks for a WeChat version:
 ## Boundaries
 
 - Do not store article text in the workbench state file; it holds projects, rules, candidates, history and the bounded Library records described above.
+- Review comments live in the project's `reviews/comments.json`, not in the state file; do not duplicate them into state or into a review report.
 - Do not add new session event types or hidden plugin databases.
 - Do not invent a source, a measurement or a user approval. Mark unverified claims explicitly.
 - If a required file is missing or a tool call fails, say what is missing and use the existing project state; do not fabricate successful output.

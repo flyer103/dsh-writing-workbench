@@ -496,6 +496,240 @@ test('the review loop tracks review rounds, re-review, approval and manual revis
   await assert.rejects(() => store.approveReview({ projectId: project.id }), (error) => error.code === 'project-archived')
 })
 
+test('review comments support inline and whole-article targets, AI boundaries and private persistence', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'Comments' })
+  const dir = store.projectDir(project.id)
+  await mkdir(dir, { recursive: true })
+  await writeFile(path.join(dir, 'article.md'), '# Title\n\nFirst paragraph with **bold** text.\n\nSecond paragraph.\n', 'utf8')
+  const empty = await store.articleDocument({ projectId: project.id })
+  assert.equal(empty.document.article.includes('First paragraph'), true)
+  assert.deepEqual(empty.document.comments, [])
+  assert.equal(empty.document.commentsAvailable, true)
+  const revisionBefore = (await store.read()).revision
+  const inline = await store.saveReviewComment({
+    projectId: project.id,
+    target: 'selection',
+    quote: 'First paragraph with bold text.',
+    prefix: '# Title\n\n',
+    suffix: '\n\nSecond paragraph.',
+    start: 9,
+    note: 'Tighten this.',
+  })
+  assert.match(inline.comment.id, /^comment-/)
+  assert.equal(inline.comment.author, 'user')
+  assert.equal(inline.comment.status, 'open')
+  assert.equal(inline.comment.prefix, '# Title\n\n')
+  assert.equal(inline.comment.suffix, '\n\nSecond paragraph.')
+  assert.equal(inline.comment.start, 9)
+  const whole = await store.saveReviewComment({ projectId: project.id, target: 'article', note: 'Overall arc is clear.' })
+  assert.equal(whole.comment.target, 'article')
+  assert.equal('quote' in whole.comment, false)
+  const ai = await store.saveReviewComment({
+    projectId: project.id, target: 'selection', quote: 'Second paragraph.', note: 'Check this claim.',
+  }, { actor: 'ai' })
+  assert.equal(ai.comment.author, 'ai')
+  assert.equal(ai.comment.start, null)
+  assert.equal((await store.read()).revision, revisionBefore)
+  const stateRaw = await readFile(store.stateFile, 'utf8')
+  assert.equal(stateRaw.includes('Tighten this.'), false)
+  assert.equal(stateRaw.includes('First paragraph with bold text.'), false)
+  const raw = JSON.parse(await readFile(path.join(dir, 'reviews', 'comments.json'), 'utf8'))
+  assert.equal(raw.version, 1)
+  assert.equal(raw.comments.length, 3)
+  let overview = await store.overview(project.id)
+  assert.deepEqual(overview.projects[0].review.comments, { open: 3, total: 3, available: true })
+  assert.equal(overview.projects[0].review.rounds, 0)
+  assert.equal(overview.projects[0].review.status, 'unreviewed')
+
+  const edited = await store.saveReviewComment({ projectId: project.id, id: ai.comment.id, note: 'Check this claim carefully.' }, { actor: 'ai' })
+  assert.equal(edited.comment.note, 'Check this claim carefully.')
+  assert.equal(edited.comment.author, 'ai')
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId: project.id, id: inline.comment.id, note: 'Not yours.' }, { actor: 'ai' }),
+    (error) => error.code === 'invalid-input',
+  )
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId: project.id, id: inline.comment.id, status: 'resolved' }, { actor: 'ai' }),
+    (error) => error.code === 'invalid-input',
+  )
+  await assert.rejects(
+    () => store.deleteReviewComment({ projectId: project.id, id: ai.comment.id }, { actor: 'ai' }),
+    (error) => error.code === 'invalid-input',
+  )
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId: project.id, id: inline.comment.id, quote: 'Changed anchor' }),
+    (error) => error.code === 'invalid-input',
+  )
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId: project.id, target: 'article', note: 'Bad', quote: 'x' }),
+    (error) => error.code === 'invalid-input',
+  )
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId: project.id, target: 'paragraph', note: 'Bad' }),
+    (error) => error.code === 'invalid-input',
+  )
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId: project.id, target: 'selection', note: 'Missing quote' }),
+    (error) => error.code === 'invalid-input',
+  )
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId: project.id, target: 'article', note: '   ' }),
+    (error) => error.code === 'invalid-input',
+  )
+  const resolved = await store.saveReviewComment({ projectId: project.id, id: inline.comment.id, status: 'resolved' })
+  assert.equal(resolved.comment.status, 'resolved')
+  const removed = await store.deleteReviewComment({ projectId: project.id, id: whole.comment.id })
+  assert.equal(removed.comment.id, whole.comment.id)
+  overview = await store.overview(project.id)
+  assert.deepEqual(overview.projects[0].review.comments, { open: 1, total: 2, available: true })
+  const document = await store.articleDocument({ projectId: project.id })
+  assert.equal(document.document.comments.length, 2)
+
+  await Promise.all([1, 2, 3].map((n) => store.saveReviewComment({ projectId: project.id, target: 'article', note: 'Concurrent ' + n })))
+  const concurrent = await store.articleDocument({ projectId: project.id })
+  assert.equal(concurrent.document.comments.length, 5)
+  await store.archiveProject({ projectId: project.id })
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId: project.id, target: 'article', note: 'Archived' }),
+    (error) => error.code === 'project-archived',
+  )
+  assert.equal((await store.articleDocument({ projectId: project.id })).document.article.includes('Title'), true)
+})
+
+test('open review comments block approval, survive approval changes and fail safely when malformed', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'Comment gate' })
+  const projectId = project.id
+  const dir = store.projectDir(projectId)
+  const reviewsDir = path.join(dir, 'reviews')
+  await mkdir(reviewsDir, { recursive: true })
+  const articlePath = path.join(dir, 'article.md')
+  await writeFile(articlePath, '# Article\n\nClaim text.\n', 'utf8')
+  await utimes(articlePath, new Date('2026-12-21T10:00:00Z'), new Date('2026-12-21T10:00:00Z'))
+  const reviewPath = path.join(reviewsDir, '2026-12-21-review.md')
+  await writeFile(reviewPath, '# Review\n', 'utf8')
+  await utimes(reviewPath, new Date('2026-12-21T11:00:00Z'), new Date('2026-12-21T11:00:00Z'))
+  let overview = await store.overview(projectId)
+  assert.equal(overview.projects[0].review.status, 'awaiting-confirmation')
+  assert.deepEqual(overview.projects[0].review.comments, { open: 0, total: 0, available: true })
+  const first = await store.saveReviewComment({ projectId, target: 'article', note: 'Needs one more pass.' })
+  overview = await store.overview(projectId)
+  assert.equal(overview.projects[0].review.status, 'awaiting-confirmation')
+  assert.deepEqual(overview.projects[0].review.comments, { open: 1, total: 1, available: true })
+  await assert.rejects(() => store.approveReview({ projectId }), (error) => error.code === 'review-not-ready')
+  await store.saveReviewComment({ projectId, id: first.comment.id, status: 'resolved' })
+  await store.approveReview({ projectId })
+  overview = await store.overview(projectId)
+  assert.equal(overview.projects[0].review.status, 'approved')
+
+  const postApproval = await store.saveReviewComment({ projectId, target: 'selection', quote: 'Claim text.', note: 'Recheck this after approval.' }, { actor: 'ai' })
+  overview = await store.overview(projectId)
+  assert.equal(overview.projects[0].review.status, 'awaiting-confirmation')
+  assert.equal(overview.projects[0].review.comments.open, 1)
+  await assert.rejects(() => store.approveReview({ projectId }), (error) => error.code === 'review-not-ready')
+  await store.saveReviewComment({ projectId, id: postApproval.comment.id, status: 'resolved' })
+  overview = await store.overview(projectId)
+  assert.equal(overview.projects[0].review.status, 'approved')
+
+  await writeFile(path.join(reviewsDir, 'comments.json'), '{ nope', 'utf8')
+  overview = await store.overview(projectId)
+  assert.deepEqual(overview.projects[0].review.comments, { open: 0, total: 0, available: false })
+  assert.equal(overview.projects[0].review.status, 'awaiting-confirmation')
+  await assert.rejects(() => store.approveReview({ projectId }), (error) => error.code === 'comments-invalid')
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId, target: 'article', note: 'Cannot read the file' }),
+    (error) => error.code === 'comments-invalid',
+  )
+  const document = await store.articleDocument({ projectId })
+  assert.equal(document.document.article.includes('Claim text.'), true)
+  assert.equal(document.document.commentsAvailable, false)
+  assert.deepEqual(document.document.comments, [])
+  assert.match(document.document.commentsError, /not valid JSON/)
+})
+
+test('article documents and image assets stay inside readable projects', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'Assets' })
+  const projectId = project.id
+  const dir = store.projectDir(projectId)
+  await mkdir(path.join(dir, 'figures'), { recursive: true })
+  await writeFile(path.join(dir, 'figures', 'ok.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  await writeFile(path.join(dir, 'secret.txt'), 'secret', 'utf8')
+  const asset = await store.articleAsset({ projectId, path: 'figures/ok.png' })
+  assert.equal(asset.contentType, 'image/png')
+  assert.equal(asset.bytes.length, 4)
+  await assert.rejects(() => store.articleAsset({ projectId, path: '../state.json' }), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => store.articleAsset({ projectId, path: '/etc/passwd' }), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => store.articleAsset({ projectId, path: 'secret.txt' }), (error) => error.code === 'invalid-input')
+  await assert.rejects(() => store.articleAsset({ projectId, path: 'figures/missing.png' }), (error) => error.code === 'asset-not-found')
+  await assert.rejects(() => store.articleAsset({ projectId: 'bad id', path: 'figures/ok.png' }), (error) => error.code === 'invalid-project-id')
+  await assert.rejects(() => store.articleDocument({ projectId }), (error) => error.code === 'article-not-found')
+  await writeFile(path.join(dir, 'article.md'), '# Article\n', 'utf8')
+  assert.equal((await store.articleDocument({ projectId })).document.article, '# Article\n')
+})
+
+test('unreadable review comments do not break state, article reading or comment writes', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'Unreadable comments' })
+  const projectId = project.id
+  const dir = store.projectDir(projectId)
+  await mkdir(path.join(dir, 'reviews', 'comments.json'), { recursive: true })
+  await writeFile(path.join(dir, 'article.md'), '# Article\n\nBody.\n', 'utf8')
+  let overview = await store.overview(projectId)
+  assert.deepEqual(overview.projects[0].review.comments, { open: 0, total: 0, available: false })
+  assert.equal(overview.projects[0].review.status, 'unreviewed')
+  const full = await store.overview()
+  assert.equal(full.projects.length, 1)
+  assert.equal(full.projects[0].review.comments.available, false)
+  const document = await store.articleDocument({ projectId })
+  assert.match(document.document.article, /Body\./)
+  assert.equal(document.document.commentsAvailable, false)
+  assert.deepEqual(document.document.comments, [])
+  assert.match(document.document.commentsError, /could not be read/)
+  await assert.rejects(
+    () => store.saveReviewComment({ projectId, target: 'article', note: 'Cannot read or write' }),
+    (error) => error.code === 'comments-invalid',
+  )
+  await assert.rejects(
+    () => store.deleteReviewComment({ projectId, id: 'comment-missing' }),
+    (error) => error.code === 'comments-invalid',
+  )
+  await assert.rejects(() => store.approveReview({ projectId }), (error) => error.code === 'comments-invalid')
+  overview = await store.overview(projectId)
+  assert.equal(overview.projects[0].review.comments.available, false)
+})
+
+test('review comment writes serialize with project state transitions', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'Comment queue' })
+  const projectId = project.id
+  await mkdir(store.projectDir(projectId), { recursive: true })
+  await writeFile(path.join(store.projectDir(projectId), 'article.md'), '# Article\n', 'utf8')
+  const originalWrite = store.write.bind(store)
+  let writeEnteredResolve
+  let releaseWrite
+  const writeEntered = new Promise((resolve) => { writeEnteredResolve = resolve })
+  const writeGate = new Promise((resolve) => { releaseWrite = resolve })
+  store.write = async (state) => {
+    writeEnteredResolve()
+    await writeGate
+    return originalWrite(state)
+  }
+  const archiving = store.archiveProject({ projectId })
+  await writeEntered
+  const saving = store.saveReviewComment({ projectId, target: 'article', note: 'Late comment' }).then(
+    () => ({ saved: true }),
+    (error) => ({ error }),
+  )
+  releaseWrite()
+  await archiving
+  const outcome = await saving
+  assert.equal(outcome.error && outcome.error.code, 'project-archived')
+  const document = await store.articleDocument({ projectId })
+  assert.deepEqual(document.document.comments, [])
+})
+
 test('state writes are atomic enough to survive a malformed state file and reject it loudly', async (t) => {
   const store = await fixture(t)
   await writeFile(path.join(store.root, 'state.json'), '{ nope', 'utf8')
