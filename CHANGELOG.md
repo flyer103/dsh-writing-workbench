@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/flyer103/dsh-writing-workbench/compare/v0.12.0...v0.13.0) (2027-01-01)
+
+
+### Features
+
+* add X Article draft creation via X API ([aecc0f1](https://github.com/flyer103/dsh-writing-workbench/commit/aecc0f1edfc633d36d7e7f85b8c9d0c67cff9325))
+
 ## [0.12.0](https://github.com/flyer103/dsh-writing-workbench/compare/v0.11.0...v0.12.0) (2027-01-01)
 
 
