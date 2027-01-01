@@ -722,6 +722,68 @@ test('readJson rejects oversized and malformed bodies', async (t) => {
   assert.deepEqual(parsed, { a: 1 })
 })
 
+test('X auth and draft routes are UI-only and refuse missing credentials without calling X', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-writing-x-routes-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const routes = []
+  const ctx = {
+    logger: { warn() {}, info() {} },
+    effect(fn) {
+      const dispose = fn()
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+    get(name) {
+      if (name === 'webServer') return { register(route) { routes.push(route); return () => {} } }
+      return undefined
+    },
+  }
+  apply(ctx, { root })
+  const authRoute = routes.find((route) => route.path === '/writing-workbench/api/x-auth')
+  const draftRoute = routes.find((route) => route.path === '/writing-workbench/api/x-draft')
+  assert.ok(authRoute)
+  assert.ok(draftRoute)
+  async function invoke(route, method, payload) {
+    const { Readable } = await import('node:stream')
+    const req = Readable.from(payload === undefined ? [] : [Buffer.from(JSON.stringify(payload))])
+    req.method = method
+    req.url = route.path
+    let status
+    const chunks = []
+    const res = {
+      writeHead(code) { status = code },
+      end(data) { if (data !== undefined) chunks.push(Buffer.isBuffer(data) ? data : Buffer.from(String(data))) },
+    }
+    await route.handler(req, res)
+    const raw = Buffer.concat(chunks).toString('utf8')
+    return { status, raw, body: raw ? JSON.parse(raw) : null }
+  }
+
+  const status = await invoke(authRoute, 'GET')
+  assert.equal(status.status, 200)
+  assert.deepEqual(status.body, { ok: true, auth: { connected: false, handle: '', name: '', userId: '' } })
+  assert.equal(status.raw.includes('accessToken'), false)
+  assert.equal((await invoke(authRoute, 'PUT')).status, 405)
+  const badAction = await invoke(authRoute, 'POST', { action: 'nope' })
+  assert.equal(badAction.status, 400)
+  assert.equal(badAction.body.code, 'invalid-input')
+  const expired = await invoke(authRoute, 'POST', { action: 'complete', pin: '1234567' })
+  assert.equal(expired.status, 400)
+  assert.equal(expired.body.code, 'x-authorization-expired')
+
+  const store = new WorkbenchStore(root)
+  const { project } = await store.createProject({ title: 'Draft route' })
+  const dir = store.projectDir(project.id)
+  await writeFile(path.join(dir, 'article.md'), '# Title\n\nBody.\n', 'utf8')
+  await prepareXArticlesPack(store, { projectId: project.id, title: 'X route' })
+  assert.equal((await invoke(draftRoute, 'GET')).status, 405)
+  const noAuth = await invoke(draftRoute, 'POST', { projectId: project.id })
+  assert.equal(noAuth.status, 400)
+  assert.equal(noAuth.body.code, 'x-not-connected')
+  const noProject = await invoke(draftRoute, 'POST', { projectId: 'missing' })
+  assert.equal(noProject.status, 404)
+  assert.equal(noProject.body.code, 'project-not-found')
+})
+
 test('the settings route persists the folder, rejects bad input, and is POST-only', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-writing-settings-route-'))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -797,7 +859,7 @@ test('host apply registers routes, the skill, and the tool through optional serv
     },
   }
   apply(ctx, { root })
-  assert.deepEqual(routes.map((route) => route.path), ['/writing-workbench/api/state', '/writing-workbench/api/action', '/writing-workbench/api/settings', '/writing-workbench/api/document', '/writing-workbench/api/asset', '/writing-workbench/api/wechat', '/writing-workbench/api/x-articles'])
+  assert.deepEqual(routes.map((route) => route.path), ['/writing-workbench/api/state', '/writing-workbench/api/action', '/writing-workbench/api/settings', '/writing-workbench/api/document', '/writing-workbench/api/asset', '/writing-workbench/api/wechat', '/writing-workbench/api/x-articles', '/writing-workbench/api/x-auth', '/writing-workbench/api/x-draft'])
   assert.equal(skills.length, 1)
   assert.equal(skills[0].name, 'writing-workbench')
   assert.match(skills[0].content, /writing_workbench/)

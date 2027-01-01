@@ -5,7 +5,7 @@ Project-level instructions for this repository. The global `~/.agents/AGENTS.md`
 ## Commands
 
 ```bash
-npm run check   # node --check lib/index.js lib/client.js lib/store.js lib/audit.js lib/wechat.js lib/x-articles.js
+npm run check   # node --check for the Host, Client and all lib modules
 npm test        # node --test
 ```
 
@@ -20,6 +20,9 @@ There is no build step and no third-party runtime dependency. Do not add a bundl
 | `lib/audit.js` | Deterministic writing audit: reading time, punctuation, duplicate sentences, headings, image checks |
 | `lib/wechat.js` | WeChat handoff scaffold: safe article copy + image path rewrite, meta stub, image manifest, md.doocs.org notes |
 | `lib/x-articles.js` | X Articles handoff scaffold: safe article copy + image path rewrite, meta stub, image manifest, X paste/handoff notes |
+| `lib/x-oauth.js` | X OAuth 1.0a signing, PIN authorization, profile lookup and 0600 credential storage |
+| `lib/x-markdown.js` | Pure Markdown → X Articles DraftJS `content_state` conversion |
+| `lib/x-api.js` | X media upload, ffmpeg GIF preparation, optional cover upload and draft creation (never publish) |
 | `lib/skill.md` | Full writing-workbench skill body registered at runtime |
 | `lib/client.js` | Hand-written browser ModuleLoader bundle: sidebar entry + main panel + locale/styles |
 | `tests/store.test.mjs` | store invariants, scope semantics, concurrency, malformed state |
@@ -27,6 +30,9 @@ There is no build step and no third-party runtime dependency. Do not add a bundl
 | `tests/audit.test.mjs` | prose/code split, punctuation counts, reading inputs, missing images |
 | `tests/wechat.test.mjs` | image path rewrite, safe article/meta preservation, missing images, handoff generation |
 | `tests/x-articles.test.mjs` | X Articles pack preparation/read, safe article/meta preservation, missing images, handoff generation |
+| `tests/x-oauth.test.mjs` | OAuth signing reference signatures, PIN exchange, pending retry, credential storage and disconnect |
+| `tests/x-markdown.test.mjs` | X block conversion, UTF-16 ranges, media entities, tables/code and validation |
+| `tests/x-api.test.mjs` | Fake X API tests for media upload, GIF chunking/status, GIF preparation, cover warnings and no-publish boundary |
 | `tests/client.test.mjs` | bundle factory, registrations, prompt/date/HTTP helpers using stub React |
 | `docs/DESIGN.md` | Confirmed v1 interaction and scope |
 | `docs/CONTRACT.md` | State, routes, tool actions, rule semantics and verification boundary |
@@ -49,6 +55,7 @@ The state file is the workbench index plus the documented workbench-level Librar
 - After installing or changing Client code, verify in the running DSH Web GUI (Desktop or `dsh web`): sidebar entry, empty state, new-project form, created project page, Library/Styles, Rules and Evolution. Record what was actually observed.
 - The initial installed check observed the sidebar entry, empty page, new-project form, a created project page, Rules and Evolution. **Continue writing** was additionally verified through opening a new session, pre-filling the prompt, sending it, and receiving a skill-led draft `BRIEF.md` that stopped at the confirmation gate. A disposable project verified review → three candidates → confirm via Evolution → revoke via Rules; the article was not changed by the review. The fixture was removed and state restored. A headless Chrome import of the full article into md.doocs.org rendered its headings, tables, code blocks and four images without browser errors; the test used local absolute image URLs. The relative-image upload flow and final WeChat publishing remain unverified. Treat README and CONTRACT verification claims as the source of truth and update them when more is verified.
 - Keep README (en + zh), DESIGN and CONTRACT consistent when a route, action, state field or visible behavior changes. README summarizes; CONTRACT owns semantics.
+- X API draft work must stay UI-only in the model boundary. Unit tests use a fake X API; do not present them as a live OAuth/draft test. A live PIN authorization and six body-media uploads (including chunked `tweet_gif` GIFs) succeeded for `@flyer103`, but `POST /2/articles/draft` returned `403 A Premium subscription is required` even though the account reported `PremiumPlus`; a minimal valid text-only draft was rejected the same way, so this is an X entitlement/app-access issue rather than content or media. No draft was created. Do not present live draft creation as working. After the developer app's Articles/API access or X entitlement changes, verify draft creation, Articles acceptance of `tweet_gif` media and the absence of any `/publish` call, then record it in CONTRACT.
 - The skill has now driven one real review/candidate/confirmation/revocation loop on a disposable project; keep such smoke tests clearly separated from the user's projects.
 
 ## Security and state
@@ -58,6 +65,7 @@ The state file is the workbench index plus the documented workbench-level Librar
 - State writes are queue-serialized and atomic via temp file + rename. Do not turn candidate confirmation or revocation into read-modify-write outside `WorkbenchStore.mutate`.
 - Rule candidates never become rules without confirmation. A project-scoped rule is an exception and must never mutate a shared workbench rule.
 - History is append-only and bounded to the latest 500 entries; revocation stores the removed rule.
+- X app credentials and user access tokens belong only in `<workbench root>/x-auth.json` (mode 0600), never in `state.json`, project folders, logs, tool results or chat. `x-auth` status returns only connection metadata. Pending request tokens stay in memory. `x-draft` may create a private X Article draft through the documented Articles endpoint but must never call its publish endpoint or expose an arbitrary API base/proxy to the client.
 
 ## Release
 

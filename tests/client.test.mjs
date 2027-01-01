@@ -222,6 +222,25 @@ test('x articles preview resolves images under its own channel folder', () => {
   assert.equal(xArticlesImageUrl('p', 'javascript:alert(1)'), '')
 })
 
+test('x articles image downloads keep body order and the original extension', () => {
+  const xImageFileName = loadBundle().__internals.xImageFileName
+  assert.equal(xImageFileName('../../figures/dsh-interface.png', 1), 'x-image-1-dsh-interface.png')
+  assert.equal(xImageFileName('figures/demo.gif?raw=1', 2), 'x-image-2-demo.gif')
+  assert.equal(xImageFileName('', 3), 'x-image-3.png')
+})
+
+test('x auth status keeps only readable connection fields', () => {
+  const xAuthFrom = loadBundle().__internals.xAuthFrom
+  assert.deepEqual(xAuthFrom({ connected: true, handle: 'alice', name: 'Alice', userId: '42', accessToken: 'secret' }), {
+    connected: true,
+    handle: 'alice',
+    name: 'Alice',
+    userId: '42',
+  })
+  assert.deepEqual(xAuthFrom(null), { connected: false, handle: '', name: '', userId: '' })
+  assert.deepEqual(xAuthFrom({ connected: 'yes', handle: 7 }), { connected: false, handle: '', name: '', userId: '' })
+})
+
 test('x articles preview transforms tables, code blocks and images for X paste', () => {
   const internals = loadBundle().__internals
   const parsed = internals.parseReviewDocument([

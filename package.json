@@ -25,7 +25,7 @@
   ],
   "scripts": {
     "test": "node --test",
-    "check": "node --check lib/index.js && node --check lib/client.js && node --check lib/store.js && node --check lib/audit.js && node --check lib/wechat.js && node --check lib/x-articles.js"
+    "check": "node --check lib/index.js && node --check lib/client.js && node --check lib/store.js && node --check lib/audit.js && node --check lib/wechat.js && node --check lib/x-articles.js && node --check lib/x-oauth.js && node --check lib/x-markdown.js && node --check lib/x-api.js"
   },
   "dsh": {
     "bundle": {
