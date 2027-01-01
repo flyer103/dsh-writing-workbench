@@ -6,6 +6,7 @@ import path from 'node:path'
 import { WorkbenchStore, defaultRoot } from '../lib/store.js'
 import { apply, buildTool, performAction, saveRootSettings } from '../lib/index.js'
 import { prepareWechatPack } from '../lib/wechat.js'
+import { prepareXArticlesPack } from '../lib/x-articles.js'
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-writing-workbench-host-'))
@@ -322,6 +323,8 @@ test('buildTool exposes the writing_workbench action schema and executes state',
   assert.deepEqual(tool.parameters.required, ['action'])
   assert.ok(tool.parameters.properties.action.enum.includes('propose-rule'))
   assert.ok(tool.parameters.properties.action.enum.includes('prepare-wechat'))
+  assert.equal(tool.parameters.properties.action.enum.includes('prepare-x-articles'), true)
+  assert.equal(tool.parameters.properties.stage.enum.includes('x-articles'), true)
   assert.equal(tool.output.schema.type, 'object')
   const result = await tool.execute({ action: 'state' })
   assert.equal(result.state.projects.length, 0)
@@ -421,6 +424,7 @@ test('archive is tool-visible, delete is HTTP-only, and archived projects reject
 
   await assert.rejects(() => tool.execute({ action: 'set-stage', projectId, stage: 'draft' }), (error) => error.code === 'project-archived')
   await assert.rejects(() => tool.execute({ action: 'prepare-wechat', projectId }), (error) => error.code === 'project-archived')
+  await assert.rejects(() => tool.execute({ action: 'prepare-x-articles', projectId }), (error) => error.code === 'project-archived')
   await assert.rejects(() => tool.execute({ action: 'propose-rule', projectId, text: 'x', scope: 'project' }), (error) => error.code === 'project-archived')
   await assert.rejects(() => performAction(store, { action: 'set-stage', projectId, stage: 'draft' }), (error) => error.code === 'project-archived')
 
@@ -620,9 +624,11 @@ test('document and asset routes serve project files without allowing path escape
   const documentRoute = routes.find((route) => route.path === '/writing-workbench/api/document')
   const assetRoute = routes.find((route) => route.path === '/writing-workbench/api/asset')
   const wechatRoute = routes.find((route) => route.path === '/writing-workbench/api/wechat')
+  const xArticlesRoute = routes.find((route) => route.path === '/writing-workbench/api/x-articles')
   assert.ok(documentRoute)
   assert.ok(assetRoute)
   assert.ok(wechatRoute)
+  assert.ok(xArticlesRoute)
   async function invoke(route, method, url) {
     let status
     let headers = {}
@@ -688,6 +694,23 @@ test('document and asset routes serve project files without allowing path escape
   assert.equal(wrongWechatMethod.status, 405)
   const missingProject = await invoke(wechatRoute, 'GET', '/writing-workbench/api/wechat?projectId=missing')
   assert.equal(missingProject.status, 404)
+  const noXPack = await invoke(xArticlesRoute, 'GET', '/writing-workbench/api/x-articles?' + query)
+  assert.equal(noXPack.status, 200)
+  assert.equal(noXPack.body.document.available, false)
+  await prepareXArticlesPack(store, { projectId: project.id, title: 'X title', cover: 'figures/cover.png', source: 'https://example.com/x' })
+  const xPack = await invoke(xArticlesRoute, 'GET', '/writing-workbench/api/x-articles?' + query)
+  assert.equal(xPack.status, 200)
+  assert.equal(xPack.body.document.available, true)
+  assert.match(xPack.body.document.article, /Body\./)
+  assert.equal(xPack.body.document.meta.title, 'X title')
+  assert.equal(xPack.body.document.meta.cover, 'figures/cover.png')
+  assert.equal(xPack.body.document.meta.source, 'https://example.com/x')
+  assert.equal(xPack.body.document.metaReadable, true)
+  assert.equal(xPack.body.document.images.some((image) => 'resolved' in image), false)
+  const wrongXMethod = await invoke(xArticlesRoute, 'POST', '/writing-workbench/api/x-articles?' + query)
+  assert.equal(wrongXMethod.status, 405)
+  const missingXProject = await invoke(xArticlesRoute, 'GET', '/writing-workbench/api/x-articles?projectId=missing')
+  assert.equal(missingXProject.status, 404)
 })
 
 test('readJson rejects oversized and malformed bodies', async (t) => {
@@ -774,7 +797,7 @@ test('host apply registers routes, the skill, and the tool through optional serv
     },
   }
   apply(ctx, { root })
-  assert.deepEqual(routes.map((route) => route.path), ['/writing-workbench/api/state', '/writing-workbench/api/action', '/writing-workbench/api/settings', '/writing-workbench/api/document', '/writing-workbench/api/asset', '/writing-workbench/api/wechat'])
+  assert.deepEqual(routes.map((route) => route.path), ['/writing-workbench/api/state', '/writing-workbench/api/action', '/writing-workbench/api/settings', '/writing-workbench/api/document', '/writing-workbench/api/asset', '/writing-workbench/api/wechat', '/writing-workbench/api/x-articles'])
   assert.equal(skills.length, 1)
   assert.equal(skills[0].name, 'writing-workbench')
   assert.match(skills[0].content, /writing_workbench/)
@@ -798,4 +821,23 @@ test('performAction prepare-wechat moves the project and returns handoff readine
   assert.equal(result.pack.missingImageCount, 1)
   assert.equal(result.state.projects[0].stage, 'wechat')
   assert.equal(result.state.history.at(-1).kind, 'stage-changed')
+})
+
+test('performAction prepare-x-articles moves the project and the model tool can prepare it', async (t) => {
+  const store = await fixture(t)
+  const { project } = await store.createProject({ title: 'X handoff test' })
+  const dir = store.projectDir(project.id)
+  await writeFile(path.join(dir, 'article.md'), '# article\n\n![missing](figures/missing.png)\n', 'utf8')
+  const result = await performAction(store, {
+    action: 'prepare-x-articles', projectId: project.id, title: 'X title', cover: 'figures/cover.png', source: 'https://example.com/x',
+  })
+  assert.equal(result.project.stage, 'x-articles')
+  assert.equal(result.pack.articleCreated, true)
+  assert.equal(result.pack.metaCreated, true)
+  assert.equal(result.pack.missingImageCount, 1)
+  assert.equal(result.state.projects[0].stage, 'x-articles')
+  assert.equal(result.state.history.at(-1).kind, 'stage-changed')
+  const toolResult = await buildTool(store).execute({ action: 'prepare-x-articles', projectId: project.id })
+  assert.equal(toolResult.project.stage, 'x-articles')
+  assert.equal('state' in toolResult, false)
 })

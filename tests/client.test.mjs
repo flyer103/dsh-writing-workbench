@@ -87,7 +87,8 @@ test('client bundle loads and exposes its helper contract', () => {
   assert.equal(typeof exportsObject.apply, 'function')
   assert.equal(exportsObject.__internals.PANEL_ID, 'writing-workbench')
   assert.equal(exportsObject.__internals.NS, 'writing-workbench')
-  assert.equal(exportsObject.__internals.ARTIFACTS.length, 6)
+  assert.equal(exportsObject.__internals.ARTIFACTS.length, 7)
+  assert.equal(exportsObject.__internals.STAGES.includes('x-articles'), true)
 })
 
 test('client apply registers the main panel and one sidebar entry', () => {
@@ -121,7 +122,7 @@ test('prompt templates always name the skill and project', () => {
   const exportsObject = loadBundle()
   const promptFor = exportsObject.__internals.promptFor
   const project = { id: 'harness', title: 'Harness 的上下文压缩' }
-  for (const kind of ['continue', 'review', 'revise', 'wechat']) {
+  for (const kind of ['continue', 'review', 'revise', 'wechat', 'x-articles']) {
     const prompt = promptFor(kind, project)
     assert.match(prompt, /writing-workbench skill/)
     assert.match(prompt, /harness/)
@@ -149,6 +150,10 @@ test('prompt templates always name the skill and project', () => {
   assert.match(promptFor('wechat', project), /微信发布包/)
   assert.match(promptFor('wechat', project), /本地预览/)
   assert.match(promptFor('wechat', project), /md\.doocs\.org 仅作为可选备选/)
+  assert.match(promptFor('x-articles', project), /publish\/x-articles\//)
+  assert.match(promptFor('x-articles', project), /X Articles 发布包/)
+  assert.match(promptFor('x-articles', project), /X Articles 编辑器/)
+  assert.match(promptFor('x-articles', project), /不要声称自动发布到 X/)
   for (const kind of ['extract-style', 'extract-library']) {
     const prompt = promptFor(kind, project)
     assert.match(prompt, /writing-workbench skill/)
@@ -205,6 +210,64 @@ test('wechat preview resolves local images inside the project and keeps remote U
   assert.equal(wechatImageUrl('p', 'javascript:alert(1)'), '')
   assert.equal(wechatImageUrl('p', '/etc/passwd'), '')
   assert.equal(wechatImageUrl('p', '../../../../etc/passwd'), '')
+})
+
+test('x articles preview resolves images under its own channel folder', () => {
+  const xArticlesImageUrl = loadBundle().__internals.xArticlesImageUrl
+  const asset = '/writing-workbench/api/asset?projectId=p&path='
+  assert.equal(xArticlesImageUrl('p', '../../figures/a.png'), asset + 'figures%2Fa.png')
+  assert.equal(xArticlesImageUrl('p', './images/a.png'), asset + 'publish%2Fx-articles%2Fimages%2Fa.png')
+  assert.equal(xArticlesImageUrl('p', 'https://example.com/a.png'), 'https://example.com/a.png')
+  assert.equal(xArticlesImageUrl('p', '../../../../etc/passwd'), '')
+  assert.equal(xArticlesImageUrl('p', 'javascript:alert(1)'), '')
+})
+
+test('x articles preview transforms tables, code blocks and images for X paste', () => {
+  const internals = loadBundle().__internals
+  const parsed = internals.parseReviewDocument([
+    '# Title',
+    '',
+    'Intro with **bold**.',
+    '',
+    '| Metric | Value |',
+    '| --- | --- |',
+    '| Hit rate | 80% |',
+    '',
+    '```js',
+    'const answer = 42',
+    '```',
+    '',
+    '![Local](../../figures/a.png)',
+    '',
+    '## Section',
+    '',
+    '#### Deep heading',
+    '',
+  ].join('\n'))
+  let imageIndex = 0
+  const nodes = internals.wechatBodyNodes(parsed.nodes).map(function (node, index) {
+    return internals.renderXNode(node, 'p', index, {
+      imageLabel: function (number) { return 'Image ' + number },
+      nextImage: function () { imageIndex += 1; return imageIndex },
+    })
+  })
+  assert.equal(nodes[0].type, 'p')
+  const table = nodes.find((node) => node && node.props && node.props['data-x-table'])
+  assert.equal(table.type, 'ul')
+  assert.equal(table.children[0].length, 2)
+  const code = nodes.find((node) => node && node.props && node.props['data-x-code'])
+  assert.equal(code.type, 'blockquote')
+  assert.equal(code.children[0].type, 'code')
+  assert.equal(code.children[0].children[0], 'const answer = 42')
+  const figure = nodes.find((node) => node && node.props && node.props['data-x-image'])
+  assert.equal(figure.type, 'figure')
+  assert.equal(figure.props['data-x-image'], '1')
+  assert.equal(figure.props['data-x-alt'], 'Local')
+  assert.equal(figure.children[0].type, 'img')
+  assert.match(figure.children[0].props.src, /path=figures%2Fa\.png/)
+  assert.equal(figure.children[1].children[0], 'Image 1 · Local')
+  assert.equal(nodes.filter((node) => node && node.type === 'h2').length, 1)
+  assert.equal(nodes.filter((node) => node && node.type === 'p' && node.props && node.props.style && node.props.style.fontWeight === 700).length, 1)
 })
 
 test('wechat preview drops the leading level-1 title heading and keeps the rest of the body', () => {

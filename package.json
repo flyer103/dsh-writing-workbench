@@ -1,7 +1,7 @@
 {
   "name": "@flyer103/dsh-writing-workbench",
   "version": "0.11.0",
-  "description": "DSH writing workbench: an independent writing space for long-form technical articles, review, evolving rules, and a WeChat publication handoff.",
+  "description": "DSH writing workbench: an independent writing space for long-form technical articles, review, evolving rules, and WeChat and X Articles publication packs.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -25,7 +25,7 @@
   ],
   "scripts": {
     "test": "node --test",
-    "check": "node --check lib/index.js && node --check lib/client.js && node --check lib/store.js && node --check lib/audit.js && node --check lib/wechat.js"
+    "check": "node --check lib/index.js && node --check lib/client.js && node --check lib/store.js && node --check lib/audit.js && node --check lib/wechat.js && node --check lib/x-articles.js"
   },
   "dsh": {
     "bundle": {

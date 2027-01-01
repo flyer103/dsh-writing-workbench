@@ -2,7 +2,7 @@
   "id": "dsh-writing-workbench",
   "version": "0.11.0",
   "main": "./lib/index.js",
-  "description": "Writing workbench for DSH: an independent space for long-form technical articles, review, evolving rules, and a WeChat publication handoff.",
+  "description": "Writing workbench for DSH: an independent space for long-form technical articles, review, evolving rules, and WeChat and X Articles publication packs.",
   "contributes": {
     "tools": [
       "writing_workbench",

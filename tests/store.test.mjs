@@ -189,17 +189,20 @@ test('overview exposes artifact presence without storing article text', async (t
     article: false,
     reviews: false,
     wechat: false,
+    xArticles: false,
   })
 
   await writeFile(path.join(store.projectDir(project.id), 'BRIEF.md'), '# brief\n', 'utf8')
   await mkdir(path.join(store.projectDir(project.id), 'sources'), { recursive: true })
   await mkdir(path.join(store.projectDir(project.id), 'publish', 'wechat'), { recursive: true })
+  await mkdir(path.join(store.projectDir(project.id), 'publish', 'x-articles'), { recursive: true })
   await writeFile(path.join(store.projectDir(project.id), 'article.md'), 'do not put this in state.json\n', 'utf8')
 
   overview = await store.overview()
   assert.equal(overview.projects[0].artifacts.brief, true)
   assert.equal(overview.projects[0].artifacts.sources, true)
   assert.equal(overview.projects[0].artifacts.wechat, true)
+  assert.equal(overview.projects[0].artifacts.xArticles, true)
   assert.equal(overview.projects[0].artifacts.article, true)
   assert.equal(overview.projects[0].artifacts.outline, false)
   assert.equal(JSON.stringify(overview).includes('do not put this in state.json'), false)

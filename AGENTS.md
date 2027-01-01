@@ -5,7 +5,7 @@ Project-level instructions for this repository. The global `~/.agents/AGENTS.md`
 ## Commands
 
 ```bash
-npm run check   # node --check lib/index.js lib/client.js lib/store.js lib/audit.js lib/wechat.js
+npm run check   # node --check lib/index.js lib/client.js lib/store.js lib/audit.js lib/wechat.js lib/x-articles.js
 npm test        # node --test
 ```
 
@@ -19,12 +19,14 @@ There is no build step and no third-party runtime dependency. Do not add a bundl
 | `lib/store.js` | File-backed workbench state: project index, rules, candidates, history, atomic writes, path-safe ids |
 | `lib/audit.js` | Deterministic writing audit: reading time, punctuation, duplicate sentences, headings, image checks |
 | `lib/wechat.js` | WeChat handoff scaffold: safe article copy + image path rewrite, meta stub, image manifest, md.doocs.org notes |
+| `lib/x-articles.js` | X Articles handoff scaffold: safe article copy + image path rewrite, meta stub, image manifest, X paste/handoff notes |
 | `lib/skill.md` | Full writing-workbench skill body registered at runtime |
 | `lib/client.js` | Hand-written browser ModuleLoader bundle: sidebar entry + main panel + locale/styles |
 | `tests/store.test.mjs` | store invariants, scope semantics, concurrency, malformed state |
 | `tests/host.test.mjs` | action dispatch, tool shape, route/skill/tool wiring with fake services |
 | `tests/audit.test.mjs` | prose/code split, punctuation counts, reading inputs, missing images |
 | `tests/wechat.test.mjs` | image path rewrite, safe article/meta preservation, missing images, handoff generation |
+| `tests/x-articles.test.mjs` | X Articles pack preparation/read, safe article/meta preservation, missing images, handoff generation |
 | `tests/client.test.mjs` | bundle factory, registrations, prompt/date/HTTP helpers using stub React |
 | `docs/DESIGN.md` | Confirmed v1 interaction and scope |
 | `docs/CONTRACT.md` | State, routes, tool actions, rule semantics and verification boundary |

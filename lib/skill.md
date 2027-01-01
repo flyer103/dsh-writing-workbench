@@ -1,6 +1,6 @@
 # Writing workbench
 
-Use this skill for any work inside the DSH **Writing Workbench**: starting or resuming a writing project, moving it through brief / research / outline / draft / review / revision, adapting a finished deep technical article for WeChat, or proposing reusable workbench rules.
+Use this skill for any work inside the DSH **Writing Workbench**: starting or resuming a writing project, moving it through brief / research / outline / draft / review / revision, adapting a finished deep technical article for WeChat or X Articles, or proposing reusable workbench rules.
 
 ## Orient first
 
@@ -23,12 +23,13 @@ A project lives under `<root>/projects/<project-id>/`:
 - `article.md` — the only canonical article text.
 - `reviews/` — dated review reports (`*.md`) and `reviews/comments.json`, the author- and AI-authored review comments.
 - `publish/wechat/` — the WeChat publish pack only (never the source of truth).
+- `publish/x-articles/` — the X Articles publish pack only (never the source of truth).
 
 Missing files mean the stage has not been reached; do not create empty placeholders just to look complete.
 
 ## The lifecycle
 
-Stages: `brief` → `research` → `outline` → `draft` → `review` → `revise` → `wechat` → `done`.
+Stages: `brief` → `research` → `outline` → `draft` → `review` → `revise` → `wechat` / `x-articles` → `done`.
 
 The author can change the stage directly on the project page. Treat their stage choice as authoritative; do not move it back unless they ask or the work genuinely requires it.
 
@@ -40,9 +41,10 @@ The author can change the stage directly on the project page. Treat their stage 
 - **review**: do not edit the article during review. Read pinned materials and style references first. Read `reviews/comments.json` if it exists so you do not duplicate open comments. Write a dated report under `reviews/` using the review rubric below and return the most important findings. Also create AI comments with `save-review-comment` as described under **Review comments** below; do not reply to or resolve existing comments during review. Use `article` / `project` scope where appropriate; wait for the user to select findings before revising. Once a report exists, the project page's **Revise** action starts this follow-up.
 - **revise**: read the current article, the latest review report, `reviews/comments.json` if it exists, and the pinned style references. Follow the user's specific revision request when they gave one (they can request a revision directly, with no review report). Unresolved comments from the author or AI are already specific, selected revision requests: address each of them and respond to it. After actually changing the article for a comment, resolve that comment with `save-review-comment` (`id` plus `commentStatus: "resolved"`, optionally a brief `reply`); when rejecting or deferring a comment, append a `reply` explaining why but omit `commentStatus` so it stays open. Only when there is no specific request and no open comment should you list the report's findings and wait before editing. Change only the selected sections or claims. Record what happened to each selected finding or comment and what remains. Make global structure/evidence changes before sentence polish.
 - **wechat**: see the WeChat section below.
+- **x-articles**: see the X Articles section below.
 - Use `writing_workbench` `set-stage` when the project genuinely enters a stage, and keep `nextAction` concrete.
 
-The user can jump straight to review or WeChat without completing earlier stages. Work from what is present.
+The user can jump straight to review, WeChat or X Articles without completing earlier stages. Work from what is present.
 
 ## Library and style actions
 
@@ -109,7 +111,7 @@ When revising after a review, reply with a compact response table: finding, deci
 
 - Archiving is separate from the `done` stage: `done` means the writing finished, while an archived project is hidden from the active list and read-only until restored.
 - A project-scoped `state` includes `archivedAt` when archived. Only when the user explicitly asks, call `writing_workbench` with `action: "archive-project"` or `"unarchive-project"` and the `projectId`.
-- Never edit files in an archived project or call `set-stage`, `propose-rule` or `prepare-wechat` on it. Ask the user to restore it first; those calls fail with `project-archived`.
+- Never edit files in an archived project or call `set-stage`, `propose-rule`, `prepare-wechat` or `prepare-x-articles` on it. Ask the user to restore it first; those calls fail with `project-archived`.
 - Deletion is not available through `writing_workbench`. If the user wants to delete a project, tell them to archive it first and use Delete on its workbench project page. The folder moves to `<root>/.trash/`; project-only rules and pending candidates are removed with a snapshot record, while shared rules and history stay.
 
 ## Editing contract
@@ -118,7 +120,7 @@ When revising after a review, reply with a compact response table: finding, deci
 - Never overwrite a whole file with an old copy. Prefer a bounded edit in the requested section.
 - Before a large restructure, state what you intend to change and wait. A one-line style fix does not need that pause.
 - After editing, report what changed, how you checked it, and what remains unverified. Link artifacts by path.
-- For a draft, a review or a WeChat handoff, call `writing_audit` on the Markdown file. It reports countable constraints (reading time, `；`, multiple colons, full-width parentheses, em dashes, duplicate sentences, headings, missing relative images) and excludes fenced code from prose counts. Use its numbers as evidence, not as a quality score: it cannot judge insight, structure or whether the argument is true.
+- For a draft, a review or a WeChat / X Articles handoff, call `writing_audit` on the Markdown file. It reports countable constraints (reading time, `；`, multiple colons, full-width parentheses, em dashes, duplicate sentences, headings, missing relative images) and excludes fenced code from prose counts. Use its numbers as evidence, not as a quality score: it cannot judge insight, structure or whether the argument is true.
 - Keep the user's language and voice. Preserve numbers, conditions, caveats, links and source attributions unless the user corrects them from a source.
 
 ## Editorial rules
@@ -161,6 +163,17 @@ Only when the user asks for a WeChat version:
 4. Check relative image paths and GIF limits: the workbench preview resolves project-local images, and **Copy rich text** embeds them as data URLs (including GIFs) so the pasted HTML carries the images without uploading them from the workbench. GIFs must satisfy the WeChat paste limits (≤4.8 MB, ≤300 frames, width ≤1080); `images.json` lists per-image bytes/dimensions/frames and `wechatIssues`, and the preview warns about violating GIFs. Call `writing_workbench` with `action: "optimize-wechat-gifs"` and the `projectId` (or tell the author to click **Optimize GIFs for WeChat**) to have the host ffmpeg write compliant copies under `publish/wechat/figures/` and update only those image references in the pack article; never claim the source article or original GIFs changed. Say exactly what is missing or must still be uploaded or replaced if the WeChat editor rejects an image.
 5. The project page's **微信发布包** action opens a local preview with a rich-text copy button; the author can also pick **微信发布包** to generate the pack without starting an AI session. md.doocs.org is an optional online alternative, not required. Never claim automatic publishing. Do not start a Xiaohongshu workflow in v1.
 6. If `meta.json` is still a stub, fill title/digest/author/cover/source from confirmed facts. The preview and copied rich text omit a leading level-1 title heading from the pack article, so the title must come from `meta.json` / the WeChat editor title field; keep the rest of the body headings intact. Use `writing_audit` on `publish/wechat/article.md` before handoff.
+
+## X Articles publish pack
+
+Only when the user asks for an X Articles version:
+
+1. Start from the latest `article.md`; if the user has not confirmed the article is ready, say so and ask whether to use the current draft.
+2. Call `writing_workbench` with `action: "prepare-x-articles"` and the `projectId`, plus any confirmed `title`, `cover` or `source` values. This creates `publish/x-articles/article.md` (a copy with relative image paths rewritten for its new folder), `meta.json` (`title`, `cover`, `source`), `images.json`, and `handoff.md`, sets the stage to `x-articles` unless the project is already `done`, and never overwrites an existing adapted article or metadata. The author can also generate the pack locally from the project page.
+3. Edit `publish/x-articles/article.md` into the X Articles adaptation: same argument and evidence, a clear title and section flow, no dumbing-down. Use `##` / `###` for section structure; X's rich-text paste supports these plus paragraphs, bold/italic, links, lists and quotes. Do not put the cover in the body. If you change which images it uses, call `prepare-x-articles` again to refresh `images.json` and `handoff.md`; the adapted article and metadata are preserved.
+4. Explain X's paste limits in the handoff: the workbench's **Copy for X** omits the leading H1, keeps H2/H3, flattens deeper headings to bold paragraphs, converts tables to lists, renders fenced code blocks as quoted text, and replaces body images with `[Image N]` placeholders. Native X tables, code blocks and dividers must be inserted or converted with X's Insert menu; verify them after pasting. Local images are not carried by the X paste; upload them in order from `images.json` and remove the placeholders. The cover is uploaded separately.
+5. The project page's **X Articles 发布包** action opens a local preview with **Copy for X**; the author can also generate the pack without starting an AI session. Never claim automatic X login or publishing. Do not promise identical rendering for tables, code blocks or images.
+6. If `meta.json` is still a stub, fill title/cover/source from confirmed facts. Use `writing_audit` on `publish/x-articles/article.md` before handoff. After publishing, the author can set the stage to `done`; stage changes remain authoritative.
 
 ## Truth, voice and AI
 

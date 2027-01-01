@@ -22,6 +22,6 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - name: Syntax check
-        run: node --check lib/index.js && node --check lib/client.js && node --check lib/store.js && node --check lib/audit.js && node --check lib/wechat.js
+        run: npm run check
       - name: Unit tests
         run: node --test
