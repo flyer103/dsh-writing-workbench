@@ -54,6 +54,24 @@ test('performAction rejects unknown and malformed actions without writing', asyn
   assert.equal((await store.read()).revision, 0)
 })
 
+test('optimize-wechat-gifs is available through performAction and the model tool', async (t) => {
+  const store = await fixture(t)
+  const created = await performAction(store, { action: 'create-project', title: 'GIF host' })
+  const projectId = created.project.id
+  const projectDir = store.projectDir(projectId)
+  await mkdir(path.join(projectDir, 'figures'), { recursive: true })
+  await writeFile(path.join(projectDir, 'figures', 'a.gif'), Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'))
+  await writeFile(path.join(projectDir, 'article.md'), '# Article\n\n![a](figures/a.gif)\n', 'utf8')
+  await prepareWechatPack(store, { projectId })
+  const result = await performAction(store, { action: 'optimize-wechat-gifs', projectId })
+  assert.deepEqual(result.optimization.optimized, [])
+  assert.equal(result.project.id, projectId)
+  const tool = buildTool(store)
+  assert.equal(tool.parameters.properties.action.enum.includes('optimize-wechat-gifs'), true)
+  const toolResult = await tool.execute({ action: 'optimize-wechat-gifs', projectId })
+  assert.deepEqual(toolResult.optimization.optimized, [])
+})
+
 test('library actions are available to the workbench UI and safe subset is exposed to the model tool', async (t) => {
   const store = await fixture(t)
   const created = await performAction(store, { action: 'create-project', title: 'Library host' })

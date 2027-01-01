@@ -1,10 +1,29 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, mkdir, writeFile, readFile, access } from 'node:fs/promises'
+import { mkdtemp, rm, mkdir, writeFile, readFile, access, chmod } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { WorkbenchStore } from '../lib/store.js'
-import { prepareWechatPack, readWechatPack, rewriteImagePaths } from '../lib/wechat.js'
+import { prepareWechatPack, readWechatPack, rewriteImagePaths, readGifInfo, wechatImageIssues, rewriteImageTargets, localWechatImageInfo, optimizeWechatGifs, WECHAT_IMAGE_LIMITS } from '../lib/wechat.js'
+
+function buildGif({ width = 1, height = 1, frames = 1, delayCs = 10 } = {}) {
+  const chunks = [Buffer.from('GIF89a', 'ascii')]
+  const descriptor = Buffer.alloc(7)
+  descriptor.writeUInt16LE(width, 0)
+  descriptor.writeUInt16LE(height, 2)
+  chunks.push(descriptor)
+  for (let frame = 0; frame < frames; frame++) {
+    chunks.push(Buffer.from([0x21, 0xf9, 0x04, 0x00, delayCs & 0xff, (delayCs >> 8) & 0xff, 0x00, 0x00]))
+    const image = Buffer.alloc(10)
+    image[0] = 0x2c
+    image.writeUInt16LE(width, 5)
+    image.writeUInt16LE(height, 7)
+    chunks.push(image)
+    chunks.push(Buffer.from([0x02, 0x02, 0x4c, 0x01, 0x00]))
+  }
+  chunks.push(Buffer.from([0x3b]))
+  return Buffer.concat(chunks)
+}
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-writing-wechat-'))
@@ -14,6 +33,128 @@ async function fixture(t) {
   return { store, project, root }
 }
 
+test('readGifInfo parses dimensions, frame count and duration from GIF bytes', () => {
+  const info = readGifInfo(buildGif({ width: 1400, height: 932, frames: 301, delayCs: 12 }))
+  assert.deepEqual(info, { width: 1400, height: 932, frames: 301, durationMs: 301 * 120 })
+  assert.equal(readGifInfo(Buffer.from('not a gif')), null)
+  assert.equal(readGifInfo(null), null)
+})
+
+test('wechatImageIssues flags GIFs over the WeChat paste limits and ignores other images', () => {
+  const base = { isGif: true, bytes: 1000, width: 800, height: 500, frames: 100 }
+  assert.deepEqual(wechatImageIssues(base), [])
+  assert.deepEqual(wechatImageIssues({ ...base, isGif: false, bytes: 99999999, frames: 9999, width: 9000 }), [])
+  assert.deepEqual(wechatImageIssues({ ...base, bytes: WECHAT_IMAGE_LIMITS.gifMaxBytes + 1 }), ['gif-too-large'])
+  assert.deepEqual(wechatImageIssues({ ...base, frames: WECHAT_IMAGE_LIMITS.gifMaxFrames + 1 }), ['gif-too-many-frames'])
+  assert.deepEqual(wechatImageIssues({ ...base, width: WECHAT_IMAGE_LIMITS.gifMaxWidth + 1 }), ['gif-too-wide'])
+  assert.deepEqual(wechatImageIssues(null), [])
+})
+
+test('rewriteImageTargets redirects local images outside code fences only', () => {
+  const from = '/work/project/publish/wechat'
+  const source = [
+    '# heading',
+    '![gif](../../figures/a.gif)',
+    '![png](../../figures/b.png)',
+    '![remote](https://example.com/a.gif)',
+    '```md',
+    '![code](../../figures/a.gif)',
+    '```',
+  ].join('\n')
+  const replacements = new Map([['/work/project/figures/a.gif', '/work/project/publish/wechat/figures/a.gif']])
+  const result = rewriteImageTargets(source, from, replacements)
+  assert.match(result, /!\[gif\]\(\.\/figures\/a\.gif\)/)
+  assert.match(result, /!\[png\]\(\.\.\/\.\.\/figures\/b\.png\)/)
+  assert.match(result, /!\[remote\]\(https:\/\/example\.com\/a\.gif\)/)
+  assert.match(result, /!\[code\]\(\.\.\/\.\.\/figures\/a\.gif\)/)
+  assert.equal(rewriteImageTargets('![a](../../figures/a.gif)', from, { '/work/project/figures/a.gif': '/work/project/publish/wechat/figures/a.gif' }), '![a](./figures/a.gif)')
+})
+
+test('localWechatImageInfo rejects missing, remote and escaping targets', async (t) => {
+  const { store, project } = await fixture(t)
+  const projectDir = store.projectDir(project.id)
+  const packDir = path.join(projectDir, 'publish', 'wechat')
+  await mkdir(path.join(projectDir, 'figures'), { recursive: true })
+  await writeFile(path.join(projectDir, 'figures', 'a.gif'), buildGif({ width: 640, height: 480, frames: 3, delayCs: 5 }))
+  const info = await localWechatImageInfo(projectDir, packDir, '../../figures/a.gif')
+  assert.equal(info.isGif, true)
+  assert.equal(info.width, 640)
+  assert.equal(info.height, 480)
+  assert.equal(info.frames, 3)
+  assert.equal(info.durationMs, 150)
+  assert.equal(await localWechatImageInfo(projectDir, packDir, '../../figures/missing.gif'), null)
+  assert.equal(await localWechatImageInfo(projectDir, packDir, 'https://example.com/a.gif'), null)
+  assert.equal(await localWechatImageInfo(projectDir, packDir, '../../../../../../etc/passwd'), null)
+})
+
+test('prepareWechatPack records GIF issues and optimizeWechatGifs rewrites pack paths without touching sources', async (t) => {
+  const { store, project, root } = await fixture(t)
+  const projectDir = store.projectDir(project.id)
+  const figuresDir = path.join(projectDir, 'figures')
+  await mkdir(figuresDir, { recursive: true })
+  const bigGif = buildGif({ width: 1400, height: 932, frames: 301, delayCs: 10 })
+  await writeFile(path.join(figuresDir, 'big.gif'), bigGif)
+  const source = '# Article\n\n![big](figures/big.gif)\n'
+  await writeFile(path.join(projectDir, 'article.md'), source, 'utf8')
+  await prepareWechatPack(store, { projectId: project.id })
+  const packDir = path.join(projectDir, 'publish', 'wechat')
+  const images = JSON.parse(await readFile(path.join(packDir, 'images.json'), 'utf8'))
+  assert.equal(images.gifIssueCount, 1)
+  assert.deepEqual(images.images[0].wechatIssues, ['gif-too-many-frames', 'gif-too-wide'])
+  assert.equal(images.images[0].frames, 301)
+  const before = await readWechatPack(store, { projectId: project.id })
+  assert.equal(before.document.gifIssueCount, 1)
+  assert.deepEqual(before.document.images[0].wechatIssues, ['gif-too-many-frames', 'gif-too-wide'])
+
+  const compliantGif = buildGif({ width: 1, height: 1, frames: 2, delayCs: 10 }).toString('base64')
+  const fakeFfmpeg = path.join(root, 'fake-ffmpeg')
+  await writeFile(fakeFfmpeg, [
+    '#!/usr/bin/env node',
+    "const fs = require('node:fs')",
+    "const args = process.argv.slice(2)",
+    "if (args.includes('-version')) { console.log('fake ffmpeg'); process.exit(0) }",
+    "fs.writeFileSync(args[args.length - 1], Buffer.from('" + compliantGif + "', 'base64'))",
+  ].join('\n') + '\n', 'utf8')
+  await chmod(fakeFfmpeg, 0o755)
+  const result = await optimizeWechatGifs(store, { projectId: project.id }, { resolveFfmpeg: async () => fakeFfmpeg })
+  assert.equal(result.optimization.optimized.length, 1)
+  assert.equal(result.optimization.optimized[0].target, '../../figures/big.gif')
+  assert.equal(result.optimization.optimized[0].output, 'publish/wechat/figures/big.gif')
+  assert.equal(result.optimization.optimized[0].after.frames, 2)
+  const packArticle = await readFile(path.join(packDir, 'article.md'), 'utf8')
+  assert.match(packArticle, /!\[big\]\(\.\/figures\/big\.gif\)/)
+  assert.equal(await readFile(path.join(projectDir, 'article.md'), 'utf8'), source)
+  assert.equal((await readFile(path.join(figuresDir, 'big.gif'))).equals(bigGif), true)
+  const refreshed = await readWechatPack(store, { projectId: project.id })
+  assert.equal(refreshed.document.gifIssueCount, 0)
+  assert.equal(refreshed.document.images[0].target, './figures/big.gif')
+  assert.deepEqual(refreshed.document.images[0].wechatIssues, [])
+  const again = await optimizeWechatGifs(store, { projectId: project.id }, { resolveFfmpeg: async () => { throw new Error('should not run ffmpeg') } })
+  assert.deepEqual(again.optimization.optimized, [])
+})
+
+test('optimizeWechatGifs reports a missing ffmpeg and rejects archived projects before writing', async (t) => {
+  const { store, project } = await fixture(t)
+  const projectDir = store.projectDir(project.id)
+  const figuresDir = path.join(projectDir, 'figures')
+  await mkdir(figuresDir, { recursive: true })
+  await writeFile(path.join(figuresDir, 'big.gif'), buildGif({ width: 1400, height: 932, frames: 301 }))
+  await writeFile(path.join(projectDir, 'article.md'), '# Article\n\n![big](figures/big.gif)\n', 'utf8')
+  const packDir = path.join(projectDir, 'publish', 'wechat')
+  await prepareWechatPack(store, { projectId: project.id })
+  const original = await readFile(path.join(packDir, 'article.md'), 'utf8')
+  await assert.rejects(
+    () => optimizeWechatGifs(store, { projectId: project.id }, { resolveFfmpeg: async () => null }),
+    (error) => error.code === 'ffmpeg-unavailable',
+  )
+  assert.equal(await readFile(path.join(packDir, 'article.md'), 'utf8'), original)
+  await store.archiveProject({ projectId: project.id })
+  await assert.rejects(
+    () => optimizeWechatGifs(store, { projectId: project.id }, { resolveFfmpeg: async () => '/bin/false' }),
+    (error) => error.code === 'project-archived',
+  )
+  assert.equal(await readFile(path.join(packDir, 'article.md'), 'utf8'), original)
+})
 test('rewriteImagePaths only changes local images outside code fences', () => {
   const source = [
     '# heading',

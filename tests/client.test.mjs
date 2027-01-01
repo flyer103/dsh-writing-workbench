@@ -207,6 +207,77 @@ test('wechat preview resolves local images inside the project and keeps remote U
   assert.equal(wechatImageUrl('p', '../../../../etc/passwd'), '')
 })
 
+test('wechat preview drops the leading level-1 title heading and keeps the rest of the body', () => {
+  const internals = loadBundle().__internals
+  const withTitle = internals.parseReviewDocument('# 善假于物：标题\n\nIntro paragraph.\n\n## Section\n\nBody.\n\n# Late heading\n')
+  const body = internals.wechatBodyNodes(withTitle.nodes)
+  assert.deepEqual(body.map((node) => node.type), ['paragraph', 'heading', 'paragraph', 'heading'])
+  assert.ok(body.every((node) => !(node.type === 'heading' && node.level === 1 && node.block.text === '善假于物：标题')))
+  assert.equal(body[1].level, 2)
+  assert.equal(body[3].block.text, 'Late heading')
+
+  const noTitle = internals.parseReviewDocument('Intro.\n\n## Section\n')
+  assert.equal(internals.wechatBodyNodes(noTitle.nodes).length, noTitle.nodes.length)
+
+  const levelTwoFirst = internals.parseReviewDocument('## Section\n\nBody.\n')
+  assert.equal(internals.wechatBodyNodes(levelTwoFirst.nodes)[0].type, 'heading')
+  assert.equal(internals.wechatBodyNodes(levelTwoFirst.nodes)[0].level, 2)
+
+  assert.deepEqual(internals.wechatBodyNodes([]), [])
+  assert.deepEqual(internals.wechatBodyNodes(undefined), [])
+})
+
+test('copied rich text embeds project images as data URLs and leaves remote images alone', async () => {
+  const internals = loadBundle().__internals
+  const asset = '/writing-workbench/api/asset?projectId=p&path='
+  assert.equal(internals.isLocalWechatAsset(asset + 'figures%2Fa.gif'), true)
+  assert.equal(internals.isLocalWechatAsset('https://example.com/a.png'), false)
+  assert.equal(internals.isLocalWechatAsset('/other/asset?x=1'), false)
+  assert.equal(internals.isLocalWechatAsset(''), false)
+
+  function fakeImage(src) {
+    const attrs = { src: src, loading: 'lazy', referrerpolicy: 'no-referrer' }
+    return {
+      attrs,
+      getAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null },
+      setAttribute(name, value) { attrs[name] = value },
+      removeAttribute(name) { delete attrs[name] },
+    }
+  }
+  const localPng = fakeImage(asset + 'figures%2Fa.png')
+  const localGif = fakeImage(asset + 'figures%2Fb.gif')
+  const remote = fakeImage('https://example.com/remote.png')
+  const missing = fakeImage(asset + 'figures%2Fmissing.png')
+  const root = { querySelectorAll(tag) { return tag === 'img' ? [localPng, localGif, remote, missing] : [] } }
+  const requested = []
+  const result = await internals.embedWechatImages(root, async (src) => {
+    requested.push(src)
+    if (src.includes('missing')) throw new Error('404')
+    return src.includes('b.gif') ? 'data:image/gif;base64,R0lGOD' : 'data:image/png;base64,iVBORw0KGgo'
+  })
+  assert.deepEqual(requested, [asset + 'figures%2Fa.png', asset + 'figures%2Fb.gif', asset + 'figures%2Fmissing.png'])
+  assert.deepEqual(result, { images: 4, embedded: 2, failed: 1 })
+  assert.equal(localPng.attrs.src, 'data:image/png;base64,iVBORw0KGgo')
+  assert.equal(localPng.attrs.loading, undefined)
+  assert.equal(localPng.attrs.referrerpolicy, undefined)
+  assert.equal(localGif.attrs.src, 'data:image/gif;base64,R0lGOD')
+  assert.equal(remote.attrs.src, 'https://example.com/remote.png')
+  assert.equal(remote.attrs.loading, 'lazy')
+  assert.equal(missing.attrs.src, asset + 'figures%2Fmissing.png')
+  assert.deepEqual(await internals.embedWechatImages(null, async () => 'data:image/png;base64,AA'), { images: 0, embedded: 0, failed: 0 })
+  assert.deepEqual(await internals.embedWechatImages({}, async () => 'data:image/png;base64,AA'), { images: 0, embedded: 0, failed: 0 })
+})
+
+test('WeChat list items carry the same explicit typography as paragraphs', () => {
+  const internals = loadBundle().__internals
+  assert.equal(internals.WECHAT_LIST_ITEM_STYLE.fontSize, '15px')
+  assert.equal(internals.WECHAT_LIST_ITEM_STYLE.fontSize, internals.WECHAT_PARAGRAPH_STYLE.fontSize)
+  assert.equal(internals.WECHAT_LIST_ITEM_STYLE.lineHeight, internals.WECHAT_PARAGRAPH_STYLE.lineHeight)
+  assert.equal(internals.WECHAT_LIST_ITEM_STYLE.letterSpacing, internals.WECHAT_PARAGRAPH_STYLE.letterSpacing)
+  assert.equal(internals.WECHAT_LIST_ITEM_STYLE.color, internals.WECHAT_PARAGRAPH_STYLE.color)
+  assert.equal(internals.WECHAT_LIST_STYLE.fontSize, internals.WECHAT_PARAGRAPH_STYLE.fontSize)
+})
+
 test('partitionProjects separates archived projects from active ones', () => {
   const exportsObject = loadBundle()
   const partitionProjects = exportsObject.__internals.partitionProjects
